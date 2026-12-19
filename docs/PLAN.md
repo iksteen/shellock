@@ -1,0 +1,115 @@
+# Implementation plan
+
+What Shellock is and does: see the [README](../README.md). This document covers how it is built.
+
+## Decisions
+| Topic | Decision |
+|---|---|
+| Stack | Kotlin/Compose UI, Rust core for SSH, mosh and telnet, vendored termlib for the terminal |
+| Secrets | Biometric vault with a background timeout; identities can be marked "always ask" |
+| SSH/telnet in background | Ask / keep alive / disconnect. Global default plus per-connection setting. Default: ask where possible, otherwise keep alive |
+| Mosh after app kill | Survives: encrypted snapshot, reattaches to the same mosh-server |
+
+### Defaults
+- Supported key types: Ed25519, RSA, ECDSA and mldsa44-ed25519. Ed25519 is the preselected type for new keys: mldsa44-ed25519 needs OpenSSH 10.6+ on the server. The generator shows the hybrid type next to it with that note.
+- minSdk 30 (Android 11), which allows biometric *or* device PIN on a Keystore key. ABIs: arm64-v8a and x86_64.
+- Application ID `org.thegraveyard.shellock` (hard to change once published). Licence Apache-2.0.
+- `git init`, with one commit per milestone.
+
+Not in v1: SFTP, port forwarding, agent forwarding, jump hosts, cloud sync, FIDO2 keys.
+
+## Architecture
+
+```
+app/       Kotlin, Compose, Room, DataStore: UI, vault, session service
+termlib/   vendored connectbot/termlib (Apache-2.0) + mouse patch
+rust/
+  shellock-core/   session abstraction, SSH (russh 0.66), telnet, key handling (ssh-key 0.7)
+  shellock-mosh/   vendored wandcs/mosh-client-rs v0.1.4 (MIT/Apache) + our extensions
+  shellock-ffi/    UniFFI 0.33 bindings, built with cargo-ndk from Gradle
+docs/PLAN.md, README.md
+```
+
+All protocols expose one interface: connect, write, resize, close, and an event stream (output, state, host-key question, auth prompt). Bytes go to termlib's `TerminalEmulator.writeInput`; its keyboard output comes back to the session. Each vendored tree records its upstream commit and our patches in a `VENDOR.md`.
+
+## Design
+
+### SSH
+- russh with mlkem768x25519 and curve25519 key exchange. No SHA-1, CBC or `ssh-rsa` signatures by default.
+- Auth order: key, then password, then keyboard-interactive (covers 2FA).
+- Trust on first use with fingerprint confirmation. A changed host key blocks the connection with an explicit warning.
+
+### Keys
+- Generate: Ed25519, mldsa44-ed25519, RSA (default 4096, minimum 3072), ECDSA (default P-256, also P-384/P-521).
+- Import from file or paste: OpenSSH, PEM/PKCS#8, PuTTY PPK, with passphrase support. RSA below 2048 bits and DSA are rejected.
+- Copy or share the public key. Private export only as passphrase-encrypted OpenSSH, after authentication.
+- Private keys are encrypted blobs, not native Keystore keys: Keystore offers ML-DSA-65/87 only (API 37), not ML-DSA-44. One storage path therefore serves all types.
+
+### Vault
+- A random data key encrypts all secrets (AES-256-GCM, record ID as associated data). It is wrapped by a Keystore key that requires biometric or device credential via `BiometricPrompt` `CryptoObject`; StrongBox is used when present.
+- The unwrapped data key lives in memory only and is wiped after the background timeout (default 5 min), on manual lock, and on process death.
+- "Always ask" identities use a second Keystore key that needs a prompt for each use.
+- Passwords and keys cross into Rust only at authentication and are zeroized there. No secrets in logs, backups (`allowBackup=false`) or screenshots (`FLAG_SECURE` on secret screens).
+- Removing the device screen lock destroys Keystore keys. The app detects this and explains that secrets must be re-entered. Without a screen lock, secrets can be typed per connection but not saved.
+
+### Identities and connections
+- `Key`, `Identity` (username, password?, key?, always-ask), `Connection` (protocol, host, port, identity?, override username/password/key, snippets, background policy, mosh options), `Snippet`, `KnownHost`.
+- Each field resolves separately: connection override, then identity, then prompt. A connection works with no identity at all.
+
+### Snippets
+- A reusable library. Each connection has an ordered list, typed into the shell once output first settles after connect. They are also available from the session menu.
+- They run again for a new shell (reconnect), never on a mosh resume or reattach.
+
+### Mosh
+- Bootstrap over SSH (`mosh-server new`), parse `MOSH CONNECT`, close SSH, continue over UDP.
+- The vendored crate already has the protocol, screen state and local echo prediction. We add **IPv6, socket rebind, suspend/resume, and snapshot/restore**.
+- **Pause:** when the app goes to background, stop all timers and traffic, close the socket, save a snapshot. **Resume:** new socket, immediate packet so the server learns the new address, repaint. Network changes in the foreground also rebind.
+- **Snapshot:** session key, sequence number, SSP state numbers, unacknowledged input, and every screen state the server may still diff against. It is encrypted to a Keystore public key, so it can be written while the vault is locked; restoring after an app kill needs an unlock.
+- **Nonce safety (critical):** a snapshot is single-use. It is durably deleted *before* the first packet after resume, and the sequence number jumps forward as a second guard. A crash in the foreground therefore loses the session rather than risking AES-OCB nonce reuse.
+- Limit to document: mosh only syncs the visible screen, so scrollback is limited, and a server-side timeout can still end a paused session.
+
+### Telnet
+- ECHO, SGA, BINARY, TTYPE and NAWS negotiation. Clear "not encrypted" marker. Optional per-connection auto-login that answers the login and password prompts; off by default.
+
+### Background policy (SSH/telnet)
+- Leaving a session inside the app with "ask" shows *Keep running / Disconnect*. Android does not allow a dialog when you press Home, so there the session stays alive and the notification offers *Disconnect*.
+- A `specialUse` foreground service runs only while an SSH/telnet session is open. Mosh never needs it. Publishing on Play requires justifying this service type.
+
+### Key bar
+- Sits between terminal and keyboard: fixed keyboard toggle on the left, scrollable keys in the middle, fixed sessions button on the right.
+- Default keys: Esc, Tab, Ctrl, Alt, `~`, arrows, PgUp, PgDn, Home, End. Ctrl/Alt: tap for the next key, double-tap to lock, also applied to the soft keyboard through termlib's `ModifierManager`.
+- Long press opens a popup of alternates; slide and release to pick, like accented keys. Examples: `~` gives `` ` | \ / - _ ``, Esc gives F1–F12, Ctrl gives ^C ^D ^Z ^R. Keys without alternates (arrows) auto-repeat instead.
+- An editor lets you add, remove, reorder and reset keys. A key is a label, an action (text, special key, modifier or combo) and a list of alternates.
+
+### Mouse
+- termlib has no mouse support, but its bundled libvterm does. The patch exposes the mouse-mode property and calls `vterm_mouse_move` / `vterm_mouse_button`, so libvterm does the encoding (X10, SGR 1006 and others).
+- When the remote app enables mouse mode: tap is click, drag is press/move/release, two-finger scroll is the wheel. Press is held back briefly so a second finger can still turn it into a scroll. Physical mice get buttons, wheel and hover.
+- A toggle in the session menu returns touch to text selection while mouse mode is active.
+- Files: `termlib/lib/src/main/cpp/Terminal.cpp`, `TerminalNative.kt`, `TerminalEmulator.kt`, and the gesture block in `Terminal.kt`.
+
+## Milestones
+
+0. **Docs:** `README.md`, `docs/PLAN.md`, `git init`, licence and notices.
+1. **Skeleton:** Gradle and Rust workspace, vendored termlib, UniFFI round trip on the emulator. Needs `rustup target add x86_64-linux-android` and `cargo install cargo-ndk`.
+2. **SSH end to end:** password login, host-key trust, terminal, resize, session list.
+3. **Vault, keys, identities:** storage, unlock, generate/import, overrides.
+4. **Key bar and mouse.**
+5. **Background policy, telnet, snippets.**
+6. **Mosh:** connect, IPv6, rebind, pause/resume; then snapshot/restore.
+7. **Hardening:** `cargo audit`, security review, accessibility, release build (R8, 16 KB pages).
+
+Main risk: the mosh crate is young with few users, so it is treated as our own code and tested against the real server. Milestone 6 starts by checking that it relays mouse and bracketed-paste modes, which I have not confirmed.
+
+## Verification
+
+Targets are local and already installed: OpenSSH 10.6 (supports `ssh-mldsa44-ed25519`), mosh-server 1.4.0, Docker for telnetd and an older sshd, and the `Pixel_10` emulator (host reachable at `10.0.2.2`). sshd runs on a high port with its own throwaway config and keys.
+
+- **Rust:** log in with every key type; import files made by `ssh-keygen` and read ours back with it; reject a changed host key; telnet negotiation; mosh against the real server with packet loss, rebind, and snapshot/restore in a new process. One test asserts that no nonce is ever sent twice across restore.
+- **Kotlin (JVM):** override resolution, key bar config, gesture-to-mouse mapping, vault timeout.
+- **Emulator, driven by adb:**
+  - Vault: unlock with a simulated fingerprint, timeout relock, always-ask.
+  - Mosh: background it, confirm with a packet capture that no traffic is sent, resume; repeat after `am kill`; repeat after a network change.
+  - SSH: Home keeps it alive, notification disconnects.
+  - Terminal: mouse in `vim`, `htop` and `tmux`; long-press popup; Ctrl with the soft keyboard.
+- **Speed:** independent suites (Rust crates, Kotlin unit tests, lint) run in parallel. Emulator tests run one at a time, since they share a device.
+- **On a real phone, by hand:** biometrics with StrongBox, real Wi-Fi to mobile roaming, and battery-saver behaviour.

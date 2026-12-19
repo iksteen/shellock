@@ -1,0 +1,14 @@
+Shellock
+Copyright 2026 Ingmar Steen
+
+This product includes software developed by others:
+
+termlib (termlib/lib)
+  Copyright Kenny Root and contributors. Apache License 2.0.
+  https://github.com/connectbot/termlib
+  Includes libvterm, Copyright (c) 2008 Paul Evans <leonerd@leonerd.org.uk>, MIT License.
+
+mosh-client-rs (rust/shellock-mosh)
+  MIT OR Apache License 2.0.
+  https://github.com/wandcs/mosh-client-rs
+  Includes code from the vt100 crate, see rust/shellock-mosh/src/vt100/LICENSE.

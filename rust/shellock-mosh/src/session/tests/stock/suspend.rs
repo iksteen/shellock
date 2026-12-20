@@ -124,6 +124,37 @@ fn stock_1_4_0_suspended_session_is_silent_and_resumes_on_a_new_port() {
     assert!(server.terminate(), "stock server fixture did not clean up");
 }
 
+/// The keyboard resizes the terminal when the app returns, which may be before it resumes.
+#[test]
+#[ignore = "requires a locally installed stock mosh-server 1.4.0"]
+fn stock_1_4_0_session_survives_a_resize_and_input_while_suspended() {
+    assert_stock_1_4_0("mosh-server");
+    let (bootstrap, mut server) = start_stock_server("60240:60249");
+
+    stock_runtime().block_on(async {
+        let (mut session, task) = Session::connect(bootstrap, 80, 24).await.unwrap();
+        let task = tokio::spawn(task.run());
+        let mut screen = vt100::Parser::new(24, 80, 0);
+        wait_for_public_screen(&mut session, &mut screen, "MOSH_SESSION> ").await;
+
+        for marker in ["FIRST", "SECOND"] {
+            session.suspend().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            session.resize(80, 20).await.unwrap();
+            session
+                .send_input(format!("echo {marker}-''TIME\r").into_bytes())
+                .await
+                .unwrap();
+            session.resize(80, 24).await.unwrap();
+            session.resume().await.unwrap();
+            wait_for_public_screen(&mut session, &mut screen, &format!("{marker}-TIME")).await;
+        }
+        session.cancel();
+        task.await.unwrap().unwrap();
+    });
+    assert!(server.terminate(), "stock server fixture did not clean up");
+}
+
 #[test]
 #[ignore = "requires a locally installed stock mosh-server 1.4.0"]
 fn stock_1_4_0_snapshot_restores_in_a_new_session_without_reusing_a_nonce() {
@@ -228,7 +259,10 @@ async fn requests_until(
         screen.process(&chunk);
         output.extend(chunk);
     }
-    output.windows(request.len()).filter(|bytes| *bytes == request).count()
+    output
+        .windows(request.len())
+        .filter(|bytes| *bytes == request)
+        .count()
 }
 
 #[test]
@@ -248,8 +282,9 @@ fn stock_1_4_0_copies_to_the_clipboard_once() {
 
         // A limit of mosh-server: the same text again is no change to it, so it sends nothing.
         // Anything else is a change, also when it was copied before.
-        for (round, (text, expected)) in
-            [("aGVsbG8=", 0), ("d29ybGQ=", 1), ("aGVsbG8=", 1)].into_iter().enumerate()
+        for (round, (text, expected)) in [("aGVsbG8=", 0), ("d29ybGQ=", 1), ("aGVsbG8=", 1)]
+            .into_iter()
+            .enumerate()
         {
             let copy = format!("printf '\\033]52;c;{text}\\007'; echo ROU''ND{round}\n");
             session.send_input(copy.into_bytes()).await.unwrap();

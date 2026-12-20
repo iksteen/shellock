@@ -183,6 +183,8 @@ pub(crate) struct SessionDriver {
     pub(super) output_requested: bool,
     force_full_repaint: bool,
     pub(super) started_at: Instant,
+    /// While set, the Session clock stands still at this moment.
+    suspended_at: Option<Instant>,
     receive_not_before_ms: u64,
     command_rx: mpsc::Receiver<SessionCommand>,
     pub(super) output_tx: mpsc::Sender<Vec<u8>>,
@@ -301,6 +303,7 @@ impl SessionDriver {
                 output_requested: false,
                 force_full_repaint: false,
                 started_at: Instant::now(),
+                suspended_at: None,
                 receive_not_before_ms: 0,
                 command_rx,
                 output_tx,
@@ -442,7 +445,8 @@ impl SessionDriver {
     }
 
     fn now_ms(&self) -> Result<u64, DriverError> {
-        u64::try_from(self.started_at.elapsed().as_millis())
+        let now = self.suspended_at.unwrap_or_else(Instant::now);
+        u64::try_from(now.duration_since(self.started_at).as_millis())
             .map_err(|_| DriverError::ClockExhausted)
     }
 
@@ -494,12 +498,14 @@ impl SessionDriver {
     }
 
     /// Stays silent until resumed, closed or cancelled. The Session clock stands
-    /// still meanwhile, so no timer notices the pause.
+    /// still meanwhile, so no timer notices the pause. That includes commands that
+    /// arrive before the resume: timers reject a time later than the one after it.
     async fn suspend(
         &mut self,
         reply: oneshot::Sender<Option<Zeroizing<Vec<u8>>>>,
     ) -> Result<Suspended, DriverError> {
         let suspended_at = Instant::now();
+        self.suspended_at = Some(suspended_at);
         self.socket = None;
         let _ = reply.send(self.snapshot());
 
@@ -526,6 +532,7 @@ impl SessionDriver {
             }
         };
         self.started_at += suspended_at.elapsed();
+        self.suspended_at = None;
         if !matches!(outcome, Suspended::Ended(_)) {
             let now_ms = self.now_ms()?;
             self.rebind(now_ms).await?;

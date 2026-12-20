@@ -89,9 +89,10 @@ fn stock_1_4_0_client_resize_reuses_the_terminal_size_operation() {
     socket
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
+    // Only the rows: stty sets rows and columns separately, and the client can notice in between.
     let setup = concat!(
         "stty rows 24 cols 80; parent=$$; ",
-        "(sleep 0.5; stty rows 25 cols 81 </dev/tty; kill -WINCH \"$parent\") &"
+        "(sleep 0.5; stty rows 25 </dev/tty; kill -WINCH \"$parent\") &"
     );
     let mut child = spawn_stock_client(&socket, setup);
     let key = SessionKey::new(STOCK_1_4_0_KEY_BYTES);
@@ -106,11 +107,11 @@ fn stock_1_4_0_client_resize_reuses_the_terminal_size_operation() {
     let resize_difference = TerminalDifference::decode(resize.state_difference.as_slice()).unwrap();
     let observed_sizes = terminal_sizes(&resize_difference);
     assert_eq!(observed_sizes.first(), Some(&(80, 24)));
-    assert_eq!(observed_sizes.last(), Some(&(81, 25)));
+    assert_eq!(observed_sizes.last(), Some(&(80, 25)));
     assert!(
         observed_sizes
             .iter()
-            .all(|size| matches!(size, (80, 24) | (81, 25)))
+            .all(|size| matches!(size, (80, 24) | (80, 25)))
     );
 
     assert!(child.terminate(), "stock client fixture did not clean up");

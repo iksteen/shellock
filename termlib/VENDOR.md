@@ -12,3 +12,5 @@
   - `TerminalMouse.kt` (new): touch and physical mouse gestures.
   - `Terminal.kt`: `mouseEnabled` parameter, mouse gestures ahead of the normal ones, wheel of a physical mouse.
   - `TerminalMouseTest.kt` (new).
+- `libvterm/src/pen.c`: new default colours also apply to the current and the saved pen. Without this, leaving a
+  full-screen program (`?1049l`) brought back libvterm's black background. `DefaultColorsTest.kt` (new).

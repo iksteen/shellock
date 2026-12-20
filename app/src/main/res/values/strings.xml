@@ -1,3 +1,9 @@
 <resources>
     <string name="app_name">Shellock</string>
+    <string name="sessions_channel">Open sessions</string>
+    <string name="disconnect">Disconnect</string>
+    <plurals name="open_sessions">
+        <item quantity="one">%d open session</item>
+        <item quantity="other">%d open sessions</item>
+    </plurals>
 </resources>

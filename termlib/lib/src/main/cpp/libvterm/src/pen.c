@@ -246,12 +246,22 @@ void vterm_state_set_default_colors(VTermState *state, const VTermColor *default
     state->default_fg = *default_fg;
     state->default_fg.type = (state->default_fg.type & ~VTERM_COLOR_DEFAULT_MASK)
                            | VTERM_COLOR_DEFAULT_FG;
+    /* A pen that uses the default has a copy of it, also while it is saved. */
+    if(VTERM_COLOR_IS_DEFAULT_FG(&state->pen.fg))
+      state->pen.fg = state->default_fg;
+    if(VTERM_COLOR_IS_DEFAULT_FG(&state->saved.pen.fg))
+      state->saved.pen.fg = state->default_fg;
   }
 
   if(default_bg) {
     state->default_bg = *default_bg;
     state->default_bg.type = (state->default_bg.type & ~VTERM_COLOR_DEFAULT_MASK)
                            | VTERM_COLOR_DEFAULT_BG;
+    /* A pen that uses the default has a copy of it, also while it is saved. */
+    if(VTERM_COLOR_IS_DEFAULT_BG(&state->pen.bg))
+      state->pen.bg = state->default_bg;
+    if(VTERM_COLOR_IS_DEFAULT_BG(&state->saved.pen.bg))
+      state->saved.pen.bg = state->default_bg;
   }
 }
 

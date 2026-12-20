@@ -722,9 +722,10 @@ internal class TerminalEmulatorImpl(
     }
 
     override fun pasteText(text: String) {
+        val safe = text.withoutPasteControls().toByteArray(Charsets.UTF_8)
         enqueueCommand {
             batchOutput {
-                terminalNative.pasteText(text.toByteArray(Charsets.UTF_8))
+                terminalNative.pasteText(safe)
             }
         }
     }
@@ -1577,3 +1578,10 @@ data class TerminalDimensions(
     /** Retained for binary compatibility with the original two-field data class. */
     fun copy(rows: Int, columns: Int): TerminalDimensions = TerminalDimensions(rows, columns, widthPixels, heightPixels)
 }
+
+/**
+ * An escape sequence in pasted text could end a bracketed paste early, after which the rest
+ * counts as typed. Line ends become what the Enter key sends.
+ */
+internal fun String.withoutPasteControls() = replace("\r\n", "\r").replace('\n', '\r')
+    .filterNot { it.isISOControl() && it != '\t' && it != '\r' }

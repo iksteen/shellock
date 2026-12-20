@@ -3,8 +3,8 @@
 Shellock is an Android terminal client for **SSH**, **mosh** and **telnet**. It is built for
 working in a real Unix shell from a touch keyboard, without being careless with your keys.
 
-> **Status:** in development. See [docs/PLAN.md](docs/PLAN.md) for the design and for which
-> milestones are done.
+> **Status:** 0.1, complete but young. Tested on an Android 17 emulator against OpenSSH 10.6,
+> mosh 1.4 and a Linux telnetd, not yet on real phones. See [docs/PLAN.md](docs/PLAN.md) for the design.
 
 ## What it does
 
@@ -47,11 +47,16 @@ working in a real Unix shell from a touch keyboard, without being careless with 
 - **Removing your device's screen lock destroys the Keystore keys**, and the stored secrets with
   them. Keep a copy of keys you cannot replace.
 - Mosh only synchronizes the visible screen, so scrollback is limited. Use `tmux` or `screen` on
-  the server if you need history.
+  the server if you need history. Opening the keyboard makes the window smaller, and
+  `mosh-server` then drops the bottom rows, with any client.
+- **On Android 17 and newer**, connecting to a device on your local network needs the "Nearby
+  devices" permission. Shellock asks for it only when you connect to such a host.
+- If Android kills Shellock while it is on screen, its mosh sessions are lost. Saving their state
+  while they are active would risk reusing encryption nonces.
 
 ## Building
 
-You need JDK 17, the Android SDK (platform 37, NDK 27.1), and Rust with the Android targets:
+You need JDK 17, the Android SDK (platform 37.1, NDK 27.1, CMake 3.22.1), and Rust with the Android targets:
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android
@@ -60,6 +65,13 @@ cargo install cargo-ndk
 ```
 
 Gradle builds the Rust core and its Kotlin bindings as part of the app build.
+
+Tests:
+
+```sh
+./gradlew :app:testDebugUnitTest :termlib:testDebugUnitTest
+rust/test.sh    # needs OpenSSH and mosh-server on this machine
+```
 
 ## Layout
 

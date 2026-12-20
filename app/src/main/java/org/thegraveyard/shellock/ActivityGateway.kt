@@ -8,10 +8,12 @@ import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
 import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import javax.crypto.Cipher
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.thegraveyard.shellock.vault.Authenticator
 import org.thegraveyard.shellock.vault.VaultException
@@ -59,8 +61,16 @@ class ActivityGateway : Authenticator {
         }
     }
 
+    override suspend fun awaitReady() {
+        val lifecycle = activity?.lifecycle ?: throw VaultException.Cancelled()
+        val state = lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) || it == Lifecycle.State.DESTROYED }
+        if (state == Lifecycle.State.DESTROYED) throw VaultException.Cancelled()
+    }
+
     override suspend fun authenticate(title: String, cipher: Cipher): Cipher {
         val activity = activity ?: throw VaultException.Cancelled()
+        // BiometricPrompt would silently do nothing, and never answer.
+        if (activity.supportFragmentManager.isStateSaved) throw VaultException.Cancelled()
         return suspendCancellableCoroutine { continuation ->
             val callback = object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {

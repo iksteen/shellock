@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import org.thegraveyard.shellock.AppContainer
 import org.thegraveyard.shellock.R
 import org.thegraveyard.shellock.data.Identity
 import org.thegraveyard.shellock.data.SshKey
@@ -35,6 +36,16 @@ import org.thegraveyard.shellock.vault.Vault
 
 suspend fun <T> Vault.access(alwaysAsk: Boolean, block: (Sealer) -> T): T =
     if (alwaysAsk) accessAskingAlways(block) else access(block)
+
+private suspend fun AppContainer.makeKeyAlwaysAsk(id: Long) {
+    val key = database.keys().get(id)?.takeUnless { it.alwaysAsk } ?: return
+    val plain = vault.access { it.open(Secret.PRIVATE_KEY, key.privateKey) }
+    try {
+        database.keys().makeAlwaysAsk(id, vault.accessAskingAlways { it.seal(Secret.PRIVATE_KEY, plain) })
+    } finally {
+        plain.fill(0)
+    }
+}
 
 /** `ssh-ed25519` and the like, as people know them. */
 fun keyTypeName(algorithm: String, bits: Int?) = when (algorithm) {
@@ -145,6 +156,8 @@ fun IdentityEditScreen(id: Long, onDone: () -> Unit) {
                     old?.password
                 }
             }
+            // Otherwise the key would stay available without asking, for example to another connection.
+            if (alwaysAsk) keyId?.let { container.makeKeyAlwaysAsk(it) }
             val user = username.trim().ifEmpty { null }
             val title = name.trim().ifEmpty { user ?: "Identity" }
             container.database.identities().save(Identity(id, title, user, sealed, keyId, alwaysAsk))
@@ -158,6 +171,8 @@ fun IdentityEditScreen(id: Long, onDone: () -> Unit) {
         SavedPasswordField(stored?.password != null, password, { password = it }, "Password", "Leave empty to be asked")
         Choice("Key", listOf(null) + keys, keys.find { it.id == keyId }, { keyId = it?.id }) { it?.name ?: "None" }
         SwitchRow("Ask every time", "Needs your fingerprint or screen lock for each connection, even if the vault is open.", alwaysAsk) { alwaysAsk = it }
+        val key = keys.find { it.id == keyId }
+        if (alwaysAsk && key?.alwaysAsk == false) Hint("The key “${key.name}” will then also ask every time, wherever it is used.")
         if (id != 0L) {
             TextButton({ confirmDelete = true }) { Text("Delete identity", color = MaterialTheme.colorScheme.error) }
         }

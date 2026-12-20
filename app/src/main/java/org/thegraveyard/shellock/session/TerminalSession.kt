@@ -35,8 +35,9 @@ sealed interface SessionState {
     data class Closed(
         val reason: CloseReason?,
         val detail: String,
-        val localNetworkBlocked: Boolean = false,
-    ) : SessionState
+    ) : SessionState {
+        val isNormal get() = reason == CloseReason.REMOTE_EXIT || reason == CloseReason.LOCAL_CLOSE
+    }
 }
 
 /** Means nothing to a user, and the message itself already says what happened. */
@@ -44,7 +45,7 @@ private val osError = Regex(""" \(os error \d+\)""")
 
 /** Something only the user can decide before the connection continues. */
 sealed interface Question {
-    data class NewHostKey(val key: HostKey, val hasOtherKeys: Boolean) : Question
+    data class NewHostKey(val key: HostKey) : Question
 
     data class ChangedHostKey(val key: HostKey, val known: KnownHost) : Question
 
@@ -68,6 +69,9 @@ class TerminalSession(
 
     /** Mosh only: whether the server is responding. */
     var reachable by mutableStateOf(true)
+
+    /** The user refused access to the local network, which this host seems to need. */
+    var localNetworkRefused by mutableStateOf(false)
 
     /** Whether touches may act as a mouse, when the remote application wants one. */
     var mouseEnabled by mutableStateOf(true)
@@ -124,7 +128,7 @@ class TerminalSession(
             is SessionEvent.Closed -> {
                 core = null
                 question = null
-                state = SessionState.Closed(event.reason, event.detail.replace(osError, ""))
+                state = SessionState.Closed(event.reason, event.detail.replace(osError, "").replaceFirstChar(Char::uppercase))
             }
             is SessionEvent.VerifyHostKey, is SessionEvent.Output -> {}
         }

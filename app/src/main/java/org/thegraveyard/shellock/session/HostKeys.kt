@@ -6,18 +6,23 @@ import org.thegraveyard.shellock.data.KnownHost
 sealed interface HostKeyVerdict {
     data object Trusted : HostKeyVerdict
 
-    /** Never seen, or only with keys of other types. */
-    data class Unknown(val hasOtherKeys: Boolean) : HostKeyVerdict
+    /** The first contact with this host. */
+    data object Unknown : HostKeyVerdict
 
-    /** A different key of the same type: either reinstalled or impersonated. */
+    /**
+     * Another key than the known one: either reinstalled or impersonated.
+     *
+     * A key of another type counts too. Known types are negotiated first, so a server that
+     * still has the known key would have presented it.
+     */
     data class Changed(val known: KnownHost) : HostKeyVerdict
 }
 
 fun judgeHostKey(known: List<KnownHost>, presented: HostKey): HostKeyVerdict {
-    val sameType = known.find { it.algorithm == presented.algorithm }
-    return when (sameType?.publicKey) {
-        null -> HostKeyVerdict.Unknown(known.isNotEmpty())
+    val expected = known.find { it.algorithm == presented.algorithm } ?: known.firstOrNull()
+    return when (expected?.publicKey) {
+        null -> HostKeyVerdict.Unknown
         presented.publicKey -> HostKeyVerdict.Trusted
-        else -> HostKeyVerdict.Changed(sameType)
+        else -> HostKeyVerdict.Changed(expected)
     }
 }

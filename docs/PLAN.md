@@ -37,7 +37,7 @@ All protocols expose one interface: connect, write, resize, close, and an event 
 ### SSH
 - russh with mlkem768x25519 and curve25519 key exchange. No SHA-1, CBC or `ssh-rsa` signatures by default.
 - Auth order: key, then password, then keyboard-interactive (covers 2FA).
-- Trust on first use with fingerprint confirmation. A changed host key blocks the connection with an explicit warning.
+- Trust on first use with fingerprint confirmation. A changed host key blocks the connection with an explicit warning. A key of another type than the known one counts as changed: known types are negotiated first.
 
 ### Keys
 - Generate: Ed25519, mldsa44-ed25519, RSA (default 4096, minimum 3072), ECDSA (default P-256, also P-384/P-521).
@@ -46,10 +46,11 @@ All protocols expose one interface: connect, write, resize, close, and an event 
 - Private keys are encrypted blobs, not native Keystore keys: Keystore offers ML-DSA-65/87 only (API 37), not ML-DSA-44. One storage path therefore serves all types.
 
 ### Vault
-- A random data key encrypts all secrets (AES-256-GCM, record ID as associated data). It is wrapped by a Keystore key that requires biometric or device credential via `BiometricPrompt` `CryptoObject`; StrongBox is used when present.
+- A random data key encrypts all secrets (AES-256-GCM, with the kind of secret as associated data). It is wrapped by a Keystore key that requires biometric or device credential via `BiometricPrompt` `CryptoObject`; StrongBox is used when present.
 - The unwrapped data key lives in memory only and is wiped after the background timeout (default 5 min), on manual lock, and on process death.
-- "Always ask" identities use a second Keystore key that needs a prompt for each use.
-- Passwords and keys cross into Rust only at authentication and are zeroized there. No secrets in logs, backups (`allowBackup=false`) or screenshots (`FLAG_SECURE` on secret screens).
+- Secrets are deliberately not bound to their database row. Whoever can rewrite the app's database can also change the host and the known host key of a connection, so it would not stop them.
+- "Always ask" identities and keys use a second data key and Keystore key, with a prompt for each use. The data key is never kept. A key that is attached to an "always ask" identity becomes "always ask" itself, or it could be used through another connection.
+- Passwords and keys cross into Rust only at authentication and are zeroized there. No secrets in logs, backups or device transfers (`allowBackup=false`, data extraction rules), or screenshots (`FLAG_SECURE` on secret screens).
 - Removing the device screen lock destroys Keystore keys. The app detects this and explains that secrets must be re-entered. Without a screen lock, secrets can be typed per connection but not saved.
 
 ### Identities and connections
@@ -64,12 +65,12 @@ All protocols expose one interface: connect, write, resize, close, and an event 
 - Bootstrap over SSH (`mosh-server new`), parse `MOSH CONNECT`, close SSH, continue over UDP.
 - The vendored crate already has the protocol, screen state and local echo prediction. We add **IPv6, socket rebind, suspend/resume, and snapshot/restore**.
 - **Pause:** when the app goes to background, stop all timers and traffic, close the socket, save a snapshot. **Resume:** new socket, immediate packet so the server learns the new address, repaint. Network changes in the foreground also rebind.
-- **Snapshot:** session key, sequence number, SSP state numbers, unacknowledged input, and every screen state the server may still diff against. It is encrypted to a Keystore public key, so it can be written while the vault is locked; restoring after an app kill needs an unlock.
+- **Snapshot:** session key, sequence number, SSP state numbers, unacknowledged input, and every screen state the server may still diff against. It is encrypted to an RSA-3072 public key, so it can be written while the vault is locked. The private key is sealed in the vault, so one unlock restores all sessions after an app kill.
 - **Nonce safety (critical):** a snapshot is single-use. It is durably deleted *before* the first packet after resume, and the sequence number jumps forward as a second guard. A crash in the foreground therefore loses the session rather than risking AES-OCB nonce reuse.
-- Limit to document: mosh only syncs the visible screen, so scrollback is limited, and a server-side timeout can still end a paused session.
+- Limit to document: mosh only syncs the visible screen, so scrollback is limited, and a server-side timeout can still end a paused session. `mosh-server` also drops the bottom rows when the window gets smaller, as happens when the keyboard opens; the stock client has the same.
 
 ### Telnet
-- ECHO, SGA, BINARY, TTYPE and NAWS negotiation. Clear "not encrypted" marker. Optional per-connection auto-login that answers the login and password prompts; off by default.
+- ECHO, SGA, BINARY, TTYPE and NAWS negotiation. Clear "not encrypted" marker. Optional per-connection auto-login that answers the login and password prompts; off by default. It stops at the first shell prompt, so that a password prompt of a program in the shell gets nothing.
 
 ### Background policy (SSH/telnet)
 - Leaving a session inside the app with "ask" shows *Keep running / Disconnect*. Android does not allow a dialog when you press Home, so there the session stays alive and the notification offers *Disconnect*.
@@ -78,7 +79,7 @@ All protocols expose one interface: connect, write, resize, close, and an event 
 ### Local network permission
 - The app targets SDK 37. From Android 17, reaching hosts on the local network needs the `ACCESS_LOCAL_NETWORK` runtime permission, also for sockets opened by native code.
 - It is asked for only when needed: when a host resolves to a private, link-local or `.local` address. Internet hosts never trigger it.
-- If it is refused, the connection error says why and links to the app's settings. Android reports a blocked TCP connection only as a timeout, so a timeout without the permission mentions it too.
+- If it is refused, the connection error says why and links to the app's settings. Android reports a blocked TCP connection only as a timeout, so the explanation is already shown while connecting.
 
 ### Key bar
 - Sits between terminal and keyboard: fixed keyboard toggle on the left, scrollable keys in the middle, fixed sessions button on the right.
@@ -89,10 +90,13 @@ All protocols expose one interface: connect, write, resize, close, and an event 
 ### Mouse
 - termlib has no mouse support, but its bundled libvterm does. The patch exposes the mouse-mode property and calls `vterm_mouse_move` / `vterm_mouse_button`, so libvterm does the encoding (X10, SGR 1006 and others).
 - When the remote app enables mouse mode: tap is click, drag is press/move/release, two-finger scroll is the wheel. Press is held back briefly so a second finger can still turn it into a scroll. Physical mice get buttons, wheel and hover.
+- Pasted text loses its control characters, which could otherwise end a bracketed paste early. Links ask before they open and show their real target; only web links open.
 - A toggle in the session menu returns touch to text selection while mouse mode is active.
 - Files: `termlib/lib/src/main/cpp/Terminal.cpp`, `TerminalNative.kt`, `TerminalEmulator.kt`, and the gesture block in `Terminal.kt`.
 
 ## Milestones
+
+All done, except for the checks on a real phone listed under Verification.
 
 0. **Docs:** `README.md`, `docs/PLAN.md`, `git init`, licence and notices.
 1. **Skeleton:** Gradle and Rust workspace, vendored termlib, UniFFI round trip on the emulator. Needs `rustup target add x86_64-linux-android` and `cargo install cargo-ndk`.
@@ -103,11 +107,11 @@ All protocols expose one interface: connect, write, resize, close, and an event 
 6. **Mosh:** connect, IPv6, rebind, pause/resume; then snapshot/restore.
 7. **Hardening:** `cargo audit`, security review, accessibility, release build (R8, 16 KB pages).
 
-Main risk: the mosh crate is young with few users, so it is treated as our own code and tested against the real server. Milestone 6 starts by checking that it relays mouse and bracketed-paste modes, which I have not confirmed.
+Main risk: the mosh crate is young with few users, so it is treated as our own code and tested against the real server.
 
 ## Verification
 
-Targets are local and already installed: OpenSSH 10.6 (supports `ssh-mldsa44-ed25519`), mosh-server 1.4.0, Docker for telnetd and an older sshd, and the `Pixel_10` emulator (host reachable at `10.0.2.2`). sshd runs on a high port with its own throwaway config and keys.
+Targets are local and already installed: OpenSSH 10.6 (supports `ssh-mldsa44-ed25519`), mosh-server 1.4.0, telnetd, and an Android 17 emulator with 16 KB pages (host reachable at `10.0.2.2`). sshd runs on a high port with its own throwaway config and keys.
 
 - **Rust:** log in with every key type; import files made by `ssh-keygen` and read ours back with it; reject a changed host key; telnet negotiation; mosh against the real server with packet loss, rebind, and snapshot/restore in a new process. One test asserts that no nonce is ever sent twice across restore.
 - **Kotlin (JVM):** override resolution, key bar config, gesture-to-mouse mapping, vault timeout.

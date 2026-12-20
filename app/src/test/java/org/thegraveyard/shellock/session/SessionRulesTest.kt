@@ -13,6 +13,7 @@ import org.thegraveyard.shellock.data.KnownHost
 import org.thegraveyard.shellock.data.Protocol
 import org.thegraveyard.shellock.data.Snippet
 import org.thegraveyard.shellock.data.SshKey
+import org.thegraveyard.shellock.ui.webLink
 
 class SessionRulesTest {
     private val blob = ByteArray(40)
@@ -76,8 +77,17 @@ class SessionRulesTest {
         fun presented(algorithm: String, key: String) = HostKey("a", 22u, algorithm, "SHA256:?", "$algorithm $key")
         assertEquals(HostKeyVerdict.Trusted, judgeHostKey(listOf(known), presented("ssh-ed25519", "AAAA")))
         assertEquals(HostKeyVerdict.Changed(known), judgeHostKey(listOf(known), presented("ssh-ed25519", "BBBB")))
-        assertEquals(HostKeyVerdict.Unknown(true), judgeHostKey(listOf(known), presented("ssh-rsa", "AAAA")))
-        assertEquals(HostKeyVerdict.Unknown(false), judgeHostKey(emptyList(), presented("ssh-rsa", "AAAA")))
+        // Otherwise an impostor could avoid the warning by offering another type of key.
+        assertEquals(HostKeyVerdict.Changed(known), judgeHostKey(listOf(known), presented("ssh-rsa", "AAAA")))
+        assertEquals(HostKeyVerdict.Unknown, judgeHostKey(emptyList(), presented("ssh-rsa", "AAAA")))
+    }
+
+    @Test
+    fun onlyWebLinksOpen() {
+        assertEquals("https://a.org/x?y=1:2", webLink("https://a.org/x?y=1:2"))
+        assertEquals("https://a.org/b", webLink("a.org/b"))
+        listOf("tel:112", "intent://x#Intent;end", "javascript:alert(1)", "file:///etc/hosts", "https://a.org/\u0007", "app:x/y")
+            .forEach { assertNull(it, webLink(it)) }
     }
 
     @Test

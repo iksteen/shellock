@@ -74,6 +74,10 @@ interface KeyDao {
     @Query("UPDATE ssh_key SET name = :name WHERE id = :id")
     suspend fun rename(id: Long, name: String)
 
+    /** Replaces the sealed key with one that asks for every use. */
+    @Query("UPDATE ssh_key SET privateKey = :sealed, alwaysAsk = 1 WHERE id = :id")
+    suspend fun makeAlwaysAsk(id: Long, sealed: ByteArray)
+
     @Query("DELETE FROM ssh_key WHERE id = :id")
     suspend fun delete(id: Long)
 }

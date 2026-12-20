@@ -30,6 +30,9 @@ sealed class VaultException(message: String, cause: Throwable? = null) : Excepti
 fun interface Authenticator {
     /** @throws VaultException if the user did not authenticate. */
     suspend fun authenticate(title: String, cipher: Cipher): Cipher
+
+    /** Waits until a prompt can be shown: not while the app is in the background. */
+    suspend fun awaitReady() {}
 }
 
 /** What a sealed value is, so that one cannot be passed off as another. */
@@ -68,21 +71,30 @@ class Vault(
     /** Unlocks, or creates the vault when used for the first time. */
     suspend fun unlock() = access { }
 
-    suspend fun <T> access(block: (Sealer) -> T): T = mutex.withLock {
-        val key = mainKey ?: dataKey(MAIN).also {
-            mainKey = it
-            _unlocked.value = true
+    suspend fun <T> access(block: (Sealer) -> T): T = withMainKey { key -> withContext(io) { block(Sealer(key)) } }
+
+    private suspend fun <T> withMainKey(block: suspend (ByteArray) -> T): T {
+        // Outside the mutex: waiting must not keep the vault from being locked.
+        if (mainKey == null) authenticator.awaitReady()
+        return mutex.withLock {
+            val key = mainKey ?: dataKey(MAIN).also {
+                mainKey = it
+                _unlocked.value = true
+            }
+            block(key)
         }
-        withContext(io) { block(Sealer(key)) }
     }
 
     /** Like [access], but always shows the prompt. */
-    suspend fun <T> accessAskingAlways(block: (Sealer) -> T): T = mutex.withLock {
-        val key = dataKey(ALWAYS_ASK)
-        try {
-            withContext(io) { block(Sealer(key)) }
-        } finally {
-            key.fill(0)
+    suspend fun <T> accessAskingAlways(block: (Sealer) -> T): T {
+        authenticator.awaitReady()
+        return mutex.withLock {
+            val key = dataKey(ALWAYS_ASK)
+            try {
+                withContext(io) { block(Sealer(key)) }
+            } finally {
+                key.fill(0)
+            }
         }
     }
 
@@ -104,11 +116,7 @@ class Vault(
 
     suspend fun openForLater(context: String, sealed: ByteArray): ByteArray {
         val stored = dao.get(ENVELOPE_PRIVATE) ?: throw VaultException.Lost()
-        return mutex.withLock {
-            val key = mainKey ?: dataKey(MAIN).also {
-                mainKey = it
-                _unlocked.value = true
-            }
+        return withMainKey { key ->
             withContext(io) {
                 try {
                     val private = Aead.open(key, ENVELOPE_PRIVATE, stored.sealed)

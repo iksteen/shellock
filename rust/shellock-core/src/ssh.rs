@@ -14,8 +14,8 @@ use tokio::time::timeout;
 use zeroize::Zeroizing;
 
 use crate::session::{
-    CloseReason, Command, Credentials, Ended, Events, HostKey, PromptField, SessionEvent,
-    TerminalSize, ended,
+    CloseReason, Command, Ended, Events, HostKey, PromptField, Secrets, SessionEvent, TerminalSize,
+    ended,
 };
 use crate::startup::Startup;
 
@@ -228,7 +228,7 @@ impl Connection {
 
 pub(crate) async fn connect(
     config: &SshConfig,
-    credentials: Credentials,
+    secrets: Secrets,
     events: &Events,
 ) -> Result<Connection, Ended> {
     events
@@ -277,7 +277,7 @@ pub(crate) async fn connect(
         peer,
     };
     events.status("Authenticating…").await;
-    authenticate(&mut connection, credentials, events).await?;
+    authenticate(&mut connection, secrets, events).await?;
     Ok(connection)
 }
 
@@ -313,15 +313,15 @@ impl Progress {
 
 async fn authenticate(
     connection: &mut Connection,
-    credentials: Credentials,
+    secrets: Secrets,
     events: &Events,
 ) -> Result<(), Ended> {
     let cancelled = || ended(CloseReason::AuthenticationFailed, "cancelled");
-    let Credentials {
+    let Secrets {
         username,
         password,
         private_key,
-    } = credentials;
+    } = secrets;
     let username = match username.filter(|name| !name.is_empty()) {
         Some(name) => name,
         None => {
@@ -336,7 +336,7 @@ async fn authenticate(
             answers.remove(0)
         }
     };
-    let key = match private_key.map(Zeroizing::new) {
+    let key = match private_key {
         Some(data) => Some(PrivateKey::from_openssh(data.as_slice()).map_err(|_| {
             ended(
                 CloseReason::AuthenticationFailed,
@@ -348,7 +348,7 @@ async fn authenticate(
     let mut key = key.map(Arc::new);
     let had_key = key.is_some();
     let mut saved_password = password
-        .map(|bytes| String::from_utf8(bytes).map(Zeroizing::new))
+        .map(|bytes| std::str::from_utf8(&bytes).map(|text| Zeroizing::new(text.to_owned())))
         .transpose()
         .map_err(|_| {
             ended(
@@ -511,13 +511,13 @@ async fn keyboard_interactive(
 
 pub(crate) async fn run(
     config: SshConfig,
-    credentials: Credentials,
+    secrets: Secrets,
     size: TerminalSize,
     snippets: Vec<String>,
     events: Events,
     commands: mpsc::UnboundedReceiver<Command>,
 ) -> Ended {
-    let connection = match connect(&config, credentials, &events).await {
+    let connection = match connect(&config, secrets, &events).await {
         Ok(connection) => connection,
         Err(reason) => return reason,
     };

@@ -19,7 +19,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.thegraveyard.shellock.ActivityGateway
-import org.thegraveyard.shellock.core.CloseReason
 import org.thegraveyard.shellock.core.LocalEcho
 import org.thegraveyard.shellock.core.MoshConfig
 import org.thegraveyard.shellock.core.Session
@@ -155,7 +154,9 @@ class SessionManager(
         val host = session.connection.host
         if (LocalNetwork.isRestricted && !gateway.hasPermission(LocalNetwork.PERMISSION) && LocalNetwork.contains(host)) {
             // Connects even if refused: some local-looking addresses are reached through a VPN.
-            gateway.requestPermission(LocalNetwork.PERMISSION)
+            session.localNetworkRefused = !gateway.requestPermission(LocalNetwork.PERMISSION)
+        } else {
+            session.localNetworkRefused = false
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && usesService(session)) {
             // Without it the session also stays alive, but has no notification to end it from.
@@ -169,24 +170,15 @@ class SessionManager(
                 val known = database.knownHosts().forHost(hostName(session.connection), session.connection.port)
                 when (val verdict = judgeHostKey(known, event.key)) {
                     HostKeyVerdict.Trusted -> session.answerHostKey(true)
-                    is HostKeyVerdict.Unknown -> session.question = Question.NewHostKey(event.key, verdict.hasOtherKeys)
+                    HostKeyVerdict.Unknown -> session.question = Question.NewHostKey(event.key)
                     is HostKeyVerdict.Changed -> session.question = Question.ChangedHostKey(event.key, verdict.known)
                 }
             }
 
-            is SessionEvent.Closed -> {
-                if (event.reason == CloseReason.NETWORK) scope.launch { explainLocalNetwork(session) }
-                SessionService.update(context, this)
-            }
+            is SessionEvent.Closed -> SessionService.update(context, this)
 
             else -> {}
         }
-    }
-
-    private suspend fun explainLocalNetwork(session: TerminalSession) {
-        if (!LocalNetwork.isRestricted || gateway.hasPermission(LocalNetwork.PERMISSION)) return
-        if (!LocalNetwork.contains(session.connection.host)) return
-        (session.state as? SessionState.Closed)?.let { session.state = it.copy(localNetworkBlocked = true) }
     }
 
     fun trustHostKey(session: TerminalSession, question: Question.NewHostKey) {
@@ -194,8 +186,15 @@ class SessionManager(
         scope.launch {
             val key = question.key
             val host = KnownHost(hostName(session.connection), session.connection.port, key.algorithm, key.publicKey, key.fingerprint)
-            database.knownHosts().insert(host)
-            session.answerHostKey(true)
+            // Another session may have asked the same question and been answered first.
+            when (val verdict = judgeHostKey(database.knownHosts().forHost(host.host, host.port), key)) {
+                HostKeyVerdict.Unknown -> {
+                    database.knownHosts().insert(host)
+                    session.answerHostKey(true)
+                }
+                HostKeyVerdict.Trusted -> session.answerHostKey(true)
+                is HostKeyVerdict.Changed -> session.question = Question.ChangedHostKey(key, verdict.known)
+            }
         }
     }
 
@@ -285,6 +284,14 @@ class SessionManager(
     fun reattach(session: TerminalSession) {
         if (!session.detached) return
         scope.launch {
+            try {
+                // Before taking the lock, because pausing other sessions must not wait for the user.
+                vault.unlock()
+            } catch (_: VaultException.Cancelled) {
+                return@launch // Stays paused; the user can try again.
+            } catch (_: VaultException) {
+                // Reported below.
+            }
             lifecycle.withLock {
                 if (!session.detached) return@withLock
                 try {

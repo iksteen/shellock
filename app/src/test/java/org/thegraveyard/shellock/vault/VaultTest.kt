@@ -201,4 +201,20 @@ class VaultTest {
             Envelope.open(Envelope.newKeyPair().privateKey, "x", sealed)
         }
     }
+
+    @Test
+    fun aPromptThatHasToWaitDoesNotKeepTheVaultOpen() = runTest {
+        val ready = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val vault = Vault(database.vault(), deviceKeys, object : Authenticator {
+            override suspend fun authenticate(title: String, cipher: Cipher) = cipher
+            override suspend fun awaitReady() = ready.await()
+        })
+        val sealing = async { vault.accessAskingAlways { it.seal(Secret.PASSWORD, "a".toByteArray()) } }
+        testScheduler.runCurrent()
+        vault.lock()
+        assertFalse(vault.unlocked.value)
+        assertFalse(sealing.isCompleted)
+        ready.complete(Unit)
+        sealing.await()
+    }
 }

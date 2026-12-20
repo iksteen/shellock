@@ -14,13 +14,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imeAnimationSource
 import androidx.compose.foundation.layout.imeAnimationTarget
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.mandatorySystemGestures
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -69,6 +74,7 @@ import org.thegraveyard.shellock.session.SessionState
 import org.thegraveyard.shellock.session.TerminalBackground
 import org.thegraveyard.shellock.session.TerminalForeground
 import org.thegraveyard.shellock.session.TerminalSession
+import org.thegraveyard.shellock.core.CloseReason
 import org.connectbot.terminal.MouseMode
 import org.connectbot.terminal.Terminal
 
@@ -128,12 +134,13 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
     var keyboardSeen by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
+    var link by remember { mutableStateOf<String?>(null) }
 
     KeepScreenOn(settings.keepScreenOn && !session.isClosed)
     LaunchedEffect(session.detached) { if (session.detached) container.sessions.reattach(session) }
 
     // A sheet or dialog borrows the keyboard, which returns when that closes.
-    val covered = sheet || leaving || session.question != null
+    val covered = sheet || leaving || link != null || session.question != null
 
     // Not before, because the connection may have questions of its own first.
     val connected = session.state == SessionState.Connected
@@ -164,7 +171,9 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
     val density = LocalDensity.current
     val keyboardMoving = WindowInsets.imeAnimationSource.getBottom(density) != WindowInsets.imeAnimationTarget.getBottom(density)
     Box(Modifier.fillMaxSize().background(TerminalBackground)) {
-        Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+        // The system takes swipes along the bottom edge, also when it draws nothing there.
+        val insets = WindowInsets.safeDrawing.union(WindowInsets.mandatorySystemGestures.only(WindowInsetsSides.Bottom))
+        Column(Modifier.fillMaxSize().windowInsetsPadding(insets)) {
             StatusStrip(session)
             key(settings.fontSize) {
                 Terminal(
@@ -183,7 +192,7 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
                         keyboardSeen = visible
                     },
                     modifierManager = modifiers,
-                    onHyperlinkClick = { runCatching { uris.openUri(it) } },
+                    onHyperlinkClick = { link = webLink(it) },
                     onPasteRequest = ::paste,
                     // The remote program would redraw itself for every step of the animation.
                     resizeSuspended = keyboardMoving,
@@ -202,6 +211,21 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
 
     session.question?.let { QuestionDialog(session, it) }
     if (sheet) SessionSheet(session, navigation, ::paste) { sheet = false }
+    link?.let { target ->
+        // The text of a link can say something else than where it leads.
+        AlertDialog(
+            onDismissRequest = { link = null },
+            title = { Text("Open this link?") },
+            text = { SelectionContainer { Text(target, fontFamily = FontFamily.Monospace) } },
+            confirmButton = {
+                TextButton({
+                    link = null
+                    runCatching { uris.openUri(target) }
+                }) { Text("Open") }
+            },
+            dismissButton = { TextButton({ link = null }) { Text("Cancel") } },
+        )
+    }
     if (leaving) {
         AlertDialog(
             onDismissRequest = { leaving = false },
@@ -221,6 +245,17 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
                 }) { Text("Disconnect") }
             },
         )
+    }
+}
+
+/** The remote side chooses the target, so nothing that could reach into other apps. */
+internal fun webLink(target: String): String? {
+    val scheme = target.substringBefore("://", "").lowercase()
+    return when {
+        target.any { it.isISOControl() || it.isWhitespace() } -> null
+        scheme == "http" || scheme == "https" -> target
+        scheme.isEmpty() && ':' !in target.substringBefore('/') -> "https://$target"
+        else -> null
     }
 }
 
@@ -253,9 +288,12 @@ private fun StatusStrip(session: TerminalSession) {
     val telnet = session.connection.protocol == Protocol.TELNET
     if (state == SessionState.Connected && session.reachable && !telnet) return
     val closed = state as? SessionState.Closed
+    val needsPermission = session.localNetworkRefused &&
+        (state is SessionState.Connecting || closed?.reason == CloseReason.NETWORK)
+    val failed = closed != null && !closed.isNormal
     Surface(
         Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-        color = if (closed != null) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = if (failed) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
@@ -264,14 +302,14 @@ private fun StatusStrip(session: TerminalSession) {
                 } else {
                     Text(describe(session), style = MaterialTheme.typography.bodyMedium)
                 }
-                if (closed?.localNetworkBlocked == true) {
+                if (needsPermission) {
                     Text(
                         "Shellock may not connect to devices on the local network. Allow “Nearby devices” in the app's settings.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
             }
-            if (closed?.localNetworkBlocked == true) {
+            if (needsPermission) {
                 TextButton({
                     val uri = Uri.fromParts("package", context.packageName, null)
                     context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri))
@@ -367,11 +405,7 @@ private fun QuestionDialog(session: TerminalSession, question: Question) {
             title = { Text("Is this the right server?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (question.hasOtherKeys) {
-                        Text("You know ${question.key.host} by another type of key. It now presents one that Shellock has not seen before.")
-                    } else {
-                        Text("This is the first connection to ${question.key.host}. Compare its fingerprint with what the server's administrator gave you.")
-                    }
+                    Text("This is the first connection to ${question.key.host}. Compare its fingerprint with what the server's administrator gave you.")
                     Fingerprint(question.key.algorithm, question.key.fingerprint)
                 }
             },

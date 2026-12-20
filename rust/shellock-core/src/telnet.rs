@@ -1,5 +1,6 @@
 //! Telnet sessions (RFC 854) with the options a Unix login needs.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -8,7 +9,7 @@ use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use crate::session::{
-    CloseReason, Command, Credentials, Ended, Events, SessionEvent, TerminalSize, ended,
+    CloseReason, Command, Ended, Events, Secrets, SessionEvent, TerminalSize, ended,
 };
 use crate::ssh::connect_tcp;
 use crate::startup::Startup;
@@ -34,6 +35,8 @@ const REMOTE_OPTIONS: [u8; 3] = [BINARY, ECHO, SUPPRESS_GO_AHEAD];
 
 const TERM: &[u8] = b"xterm-256color";
 const MAX_SUBNEGOTIATION: usize = 256;
+/// Bytes waiting to be sent before the connection counts as stuck.
+const MAX_QUEUED: usize = 4 << 20;
 const AUTO_LOGIN_WINDOW: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -290,11 +293,18 @@ impl AutoLogin {
         answer.push(b'\r');
         Some(answer)
     }
+
+    /// For when a shell is reached: a later password prompt belongs to something else,
+    /// such as an `ssh` to another host.
+    fn disarm(&mut self) {
+        self.username = None;
+        self.password = None;
+    }
 }
 
 pub(crate) async fn run(
     config: TelnetConfig,
-    credentials: Credentials,
+    secrets: Secrets,
     size: TerminalSize,
     snippets: Vec<String>,
     events: Events,
@@ -311,24 +321,25 @@ pub(crate) async fn run(
 
     let usable = |enabled: bool| config.auto_login && enabled;
     let mut login = AutoLogin {
-        username: credentials
+        username: secrets
             .username
             .map(Zeroizing::new)
             .filter(|name| usable(!name.is_empty())),
-        password: credentials
+        password: secrets
             .password
-            .map(Zeroizing::new)
             .filter(|password| usable(!password.is_empty())),
         until: Instant::now() + AUTO_LOGIN_WINDOW,
     };
     let (mut reader, mut writer) = stream.into_split();
     // Writing must not hold up reading, or both sides can block on full buffers.
     let (outgoing, mut pending) = mpsc::unbounded_channel::<Vec<u8>>();
+    let queued = AtomicUsize::new(0);
     let write = async {
         while let Some(data) = pending.recv().await {
             if writer.write_all(&data).await.is_err() {
                 break;
             }
+            queued.fetch_sub(data.len(), Ordering::Relaxed);
         }
         // The reader reports why the connection ended.
         std::future::pending::<Ended>().await
@@ -360,6 +371,9 @@ pub(crate) async fn run(
                         if !protocol.server_echoes() {
                             events.output(local_echo(&data)).await;
                         }
+                        if data.contains(&b'\r') && line.may_be_shell_prompt() {
+                            login.disarm();
+                        }
                         protocol.replies.extend(protocol.encode(&data));
                     }
                     Command::Resize(size) => protocol.resize(size),
@@ -369,11 +383,17 @@ pub(crate) async fn run(
                     Command::NetworkChanged | Command::Resume => {}
                 },
                 snippet = startup.next(), if line.may_be_shell_prompt() => {
+                    login.disarm();
                     protocol.replies.extend(protocol.encode(&snippet));
                 }
             }
             if !protocol.replies.is_empty() {
-                let _ = outgoing.send(std::mem::take(&mut protocol.replies));
+                let data = std::mem::take(&mut protocol.replies);
+                // A server can demand replies without ever reading them.
+                if queued.fetch_add(data.len(), Ordering::Relaxed) > MAX_QUEUED {
+                    return ended(CloseReason::Protocol, "the server does not accept any data");
+                }
+                let _ = outgoing.send(data);
             }
         }
     };

@@ -7,7 +7,7 @@ use mosh_client::{
 use tokio::sync::{mpsc, watch};
 
 use crate::session::{
-    CloseReason, Command, Credentials, Ended, Events, SessionEvent, TerminalSize, close_requested,
+    CloseReason, Command, Ended, Events, Secrets, SessionEvent, TerminalSize, close_requested,
     ended,
 };
 use crate::ssh::{self, Connection, SshConfig};
@@ -108,7 +108,7 @@ struct Early {
 pub(crate) async fn run(
     ssh_config: SshConfig,
     config: MoshConfig,
-    credentials: Credentials,
+    secrets: Secrets,
     mut size: TerminalSize,
     snippets: Vec<String>,
     events: Events,
@@ -118,7 +118,7 @@ pub(crate) async fn run(
     let mut early = Early::default();
     let connect_events = events.clone();
     let connect = async {
-        let connection = ssh::connect(&ssh_config, credentials, &connect_events).await?;
+        let connection = ssh::connect(&ssh_config, secrets, &connect_events).await?;
         connect_events.status("Starting mosh-server…").await;
         let bootstrap = bootstrap(&connection, &config).await;
         connection.disconnect().await;

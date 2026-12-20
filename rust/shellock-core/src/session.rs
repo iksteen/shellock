@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, oneshot, watch};
+use zeroize::Zeroizing;
 
 use crate::mosh::{self, MoshConfig};
 use crate::ssh::{self, SshConfig};
@@ -31,6 +32,23 @@ pub struct Credentials {
     pub password: Option<Vec<u8>>,
     /// Unencrypted OpenSSH private key, as produced by `import_key`.
     pub private_key: Option<Vec<u8>>,
+}
+
+/// [`Credentials`] that are wiped however the attempt ends.
+pub(crate) struct Secrets {
+    pub username: Option<String>,
+    pub password: Option<Zeroizing<Vec<u8>>>,
+    pub private_key: Option<Zeroizing<Vec<u8>>>,
+}
+
+impl From<Credentials> for Secrets {
+    fn from(credentials: Credentials) -> Self {
+        Self {
+            username: credentials.username,
+            password: credentials.password.map(Zeroizing::new),
+            private_key: credentials.private_key.map(Zeroizing::new),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -256,9 +274,10 @@ impl Session {
         size: TerminalSize,
         snippets: Vec<String>,
     ) -> Arc<Self> {
+        let secrets = Secrets::from(credentials);
         Self::start(move |events, commands, close| {
             until_closed(close, async move {
-                ssh::run(config, credentials, size, snippets, events, commands).await
+                ssh::run(config, secrets, size, snippets, events, commands).await
             })
         })
     }
@@ -270,9 +289,10 @@ impl Session {
         size: TerminalSize,
         snippets: Vec<String>,
     ) -> Arc<Self> {
+        let secrets = Secrets::from(credentials);
         Self::start(move |events, commands, close| {
             until_closed(close, async move {
-                telnet::run(config, credentials, size, snippets, events, commands).await
+                telnet::run(config, secrets, size, snippets, events, commands).await
             })
         })
     }
@@ -285,17 +305,9 @@ impl Session {
         size: TerminalSize,
         snippets: Vec<String>,
     ) -> Arc<Self> {
+        let secrets = Secrets::from(credentials);
         Self::start(move |events, commands, close| {
-            mosh::run(
-                ssh,
-                mosh,
-                credentials,
-                size,
-                snippets,
-                events,
-                commands,
-                close,
-            )
+            mosh::run(ssh, mosh, secrets, size, snippets, events, commands, close)
         })
     }
 

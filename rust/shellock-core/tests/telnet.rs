@@ -87,3 +87,34 @@ fn never_types_secrets_or_snippets_into_a_manual_login() {
     client.wait_for("login: ");
     server.join().unwrap();
 }
+
+#[test]
+fn does_not_give_the_password_to_a_program_in_the_shell() {
+    // This server lets anyone in, so the password is still unused.
+    let (mut client, server) = start(true, vec!["ssh inner\r".to_owned()], |mut stream| {
+        stream.write_all(b"$ ").unwrap();
+        expect(&mut stream, b"ssh inner\r\n");
+        stream.write_all(b"me@inner's password: ").unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_millis(500)))
+            .unwrap();
+        let mut rest = [0; 64];
+        assert!(stream.read(&mut rest).is_err(), "typed something");
+    });
+    client.expect_connected();
+    client.wait_for("password:");
+    assert_eq!(client.expect_closed().0, CloseReason::RemoteExit);
+    server.join().unwrap();
+}
+
+#[test]
+fn gives_up_on_a_server_that_only_demands_replies() {
+    let (mut client, server) = start(false, Vec::new(), |mut stream| {
+        // SB TERMINAL-TYPE SEND, which takes a longer answer. Ends when the client hangs up.
+        let demands = [255, 253, 24, 255, 250, 24, 1, 255, 240].repeat(8 * 1024);
+        while stream.write_all(&demands).is_ok() {}
+    });
+    client.expect_connected();
+    assert_eq!(client.expect_closed().0, CloseReason::Protocol);
+    server.join().unwrap();
+}

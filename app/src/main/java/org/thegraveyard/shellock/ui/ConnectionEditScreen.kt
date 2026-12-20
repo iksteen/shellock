@@ -56,6 +56,7 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
     var showErrors by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var addingSnippet by remember { mutableStateOf(false) }
+    val default by container.settings.settings.collectAsStateWithLifecycle()
     val canAddToLauncher = remember { container.shortcuts.isSupported }
     val identities by remember { container.database.identities().all() }.collectAsStateWithLifecycle(emptyList())
     val keys by remember { container.database.keys().all() }.collectAsStateWithLifecycle(emptyList())
@@ -228,11 +229,22 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
             }
         } else {
             SectionTitle("When leaving the session")
-            val default by container.settings.settings.collectAsStateWithLifecycle()
             Choice(
                 "In the background", listOf(null) + BackgroundPolicy.entries, form.backgroundPolicy,
                 { form = form.copy(backgroundPolicy = it) },
             ) { it?.label ?: "Default: ${default.backgroundPolicy.label.lowercase()}" }
+        }
+
+        SectionTitle("Clipboard")
+        Choice(
+            "Let programs copy", listOf(null, true, false), form.remoteCopy, { form = form.copy(remoteCopy = it) },
+            supporting = "Whether programs on this server can put text on your clipboard. They can never read it.",
+        ) {
+            when (it) {
+                null -> "Default: ${if (default.remoteCopy) "yes" else "no"}"
+                true -> "Yes"
+                false -> "No"
+            }
         }
 
         if (id != 0L) {

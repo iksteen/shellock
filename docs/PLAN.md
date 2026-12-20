@@ -57,7 +57,7 @@ All protocols expose one interface: connect, write, resize, close, and an event 
 - Removing the device screen lock destroys Keystore keys. The app detects this and explains that secrets must be re-entered. Without a screen lock, secrets can be typed per connection but not saved.
 
 ### Identities and connections
-- `Key`, `Identity` (username, password?, key?, always-ask), `Connection` (protocol, host, port, identity?, override username/password/key, snippets, background policy, mosh options), `Snippet`, `KnownHost`.
+- `Key`, `Identity` (username, password?, key?, always-ask), `Connection` (protocol, host, port, identity?, override username/password/key, snippets, background policy, copy permission, mosh options), `Snippet`, `KnownHost`.
 - Each field resolves separately: connection override, then identity, then prompt. A connection works with no identity at all.
 
 ### Connecting

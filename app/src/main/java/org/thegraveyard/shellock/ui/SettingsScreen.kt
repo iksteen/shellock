@@ -103,7 +103,11 @@ fun SettingsScreen(navigation: NavHostController) {
                 onValueChangeFinished = { update { it.copy(fontSize = size.roundToInt()) } },
             )
             Hint("In a terminal, the volume keys change it too.")
-            SwitchRow("Let programs copy", "Programs on a server, such as tmux, can put text on your clipboard, but not read it", settings.remoteCopy) {
+            SwitchRow(
+                "Let programs copy",
+                "Programs on a server, such as tmux, can put text on your clipboard, but not read it. Connections can have their own setting.",
+                settings.remoteCopy,
+            ) {
                 update { old -> old.copy(remoteCopy = it) }
             }
             LinkRow("Key bar", "The row of keys above the keyboard") { navigation.navigate(EditKeyBar) }

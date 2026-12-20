@@ -163,7 +163,7 @@ abstract class VaultDao {
         SshKey::class, Identity::class, Connection::class, Snippet::class,
         StartupSnippet::class, KnownHost::class, VaultKey::class,
     ],
-    version = 2,
+    version = 3,
 )
 abstract class ShellockDatabase : RoomDatabase() {
     abstract fun connections(): ConnectionDao
@@ -182,4 +182,8 @@ private val BarePublicKeys = object : Migration(1, 2) {
     }
 }
 
-val Migrations = arrayOf<Migration>(BarePublicKeys)
+private val RemoteCopy = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) = db.execSQL("ALTER TABLE connection ADD COLUMN remoteCopy INTEGER")
+}
+
+val Migrations = arrayOf(BarePublicKeys, RemoteCopy)

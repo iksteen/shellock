@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -61,6 +62,24 @@ class SshKeyTest {
             assertArrayEquals(byteArrayOf(1, 2), key.privateKey)
             assertEquals("AAAAB3Nz", database.keys().get(2)!!.publicKey)
             assertEquals("identities keep their key", 1L, database.identities().get(5)!!.keyId)
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
+    fun oldConnectionsFollowTheGlobalCopySetting() = runTest {
+        createVersion1(
+            "INSERT INTO connection (id, name, protocol, host, port, moshEcho, telnetAutoLogin) VALUES (3, 'web', 'MOSH', 'example.org', 22, 'ADAPTIVE', 0)",
+        )
+        val database = Room.databaseBuilder(context, ShellockDatabase::class.java, NAME).addMigrations(*Migrations).build()
+        try {
+            suspend fun load() = database.connections().all().first().single()
+            assertEquals("web", load().name)
+            for (choice in listOf(null, true, false)) {
+                database.connections().save(load().copy(remoteCopy = choice), emptyList())
+                assertEquals(choice, load().remoteCopy)
+            }
         } finally {
             database.close()
         }

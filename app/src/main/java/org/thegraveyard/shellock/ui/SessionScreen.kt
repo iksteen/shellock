@@ -148,7 +148,7 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
     var link by remember { mutableStateOf<String?>(null) }
 
     KeepScreenOn(settings.keepScreenOn && !session.isClosed)
-    RemoteCopy(session, settings.remoteCopy)
+    RemoteCopy(session, mayCopy(session, settings.remoteCopy))
     LaunchedEffect(session.detached) { if (session.detached) container.sessions.reattach(session) }
 
     // A sheet or dialog borrows the keyboard, which returns when that closes.
@@ -305,6 +305,15 @@ internal fun webLink(target: String): String? {
     }
 }
 
+/** As the connection is saved now, not as it was when the session began: taking this back works at once. */
+@Composable
+private fun mayCopy(session: TerminalSession, default: Boolean): Boolean {
+    val database = LocalContainer.current.database
+    val connections by remember { database.connections().all() }.collectAsStateWithLifecycle(null)
+    val connection = connections?.let { all -> all.find { it.id == session.connection.id } ?: session.connection }
+    return connection != null && (connection.remoteCopy ?: default)
+}
+
 /** Only for the session on screen: others must not change the clipboard behind the user's back. */
 @Composable
 private fun RemoteCopy(session: TerminalSession, allowed: Boolean) {
@@ -455,6 +464,7 @@ private fun SessionSheet(session: TerminalSession, navigation: NavHostController
                 }
             }
             action("Edit this connection", "Changes apply the next time it connects") {
+                onLeave()
                 onDismiss()
                 navigation.navigate(EditConnection(session.connection.id))
             }

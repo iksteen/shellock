@@ -78,6 +78,8 @@ data class Connection(
     val moshPorts: String? = null,
     val moshEcho: Echo = Echo.ADAPTIVE,
     val telnetAutoLogin: Boolean = false,
+    /** Whether programs on the server may set the clipboard. The global default applies if null. */
+    val remoteCopy: Boolean? = null,
 ) {
     val title get() = name.ifBlank { address }
 

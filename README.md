@@ -41,8 +41,8 @@ working in a real Unix shell from a touch keyboard, without being careless with 
 - The row is fully customizable. **Long-press** a key for more symbols, like accented letters on
   the Android keyboard.
 - **Copying from a server**: programs such as slosh and `tmux` can put text on your clipboard if you
-  allow it in the settings. It is off by default, works only for the terminal on screen, and never
-  lets a server read your clipboard. Mosh passes on up to 12 kB at a time.
+  allow it, for all connections or for some. It is off by default, works only for the terminal on
+  screen, and never lets a server read your clipboard. Mosh passes on up to 12 kB at a time.
 - The **volume keys** change the text size, for all terminals and for good.
 - **Symbols that Android lacks**, such as `⏵`, Powerline separators and legacy computing shapes, come
   from a small built-in font.

@@ -1,0 +1,14 @@
+# Vendored: connectbot/termlib
+
+- Upstream: https://github.com/connectbot/termlib, commit fd428c04a4b1dc47a7b9137bc5a580e35b45c59a (0.4.1-SNAPSHOT), directory `lib/`
+- Licence: Apache-2.0
+
+## Local changes
+
+- `lib/build.gradle.kts` replaced: publishing, docs and coverage plugins removed, ABIs limited to those of the app.
+- Mouse support:
+  - `Terminal.cpp`/`.h`, `TerminalNative.kt`: expose `vterm_mouse_move` and `vterm_mouse_button`.
+  - `TerminalEmulator.kt`: `mouseMode`, `dispatchMouseMove`, `dispatchMouseButton`.
+  - `TerminalMouse.kt` (new): touch and physical mouse gestures.
+  - `Terminal.kt`: `mouseEnabled` parameter, mouse gestures ahead of the normal ones, wheel of a physical mouse.
+  - `TerminalMouseTest.kt` (new).

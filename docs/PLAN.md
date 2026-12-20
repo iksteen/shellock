@@ -75,6 +75,11 @@ All protocols expose one interface: connect, write, resize, close, and an event 
 - Leaving a session inside the app with "ask" shows *Keep running / Disconnect*. Android does not allow a dialog when you press Home, so there the session stays alive and the notification offers *Disconnect*.
 - A `specialUse` foreground service runs only while an SSH/telnet session is open. Mosh never needs it. Publishing on Play requires justifying this service type.
 
+### Local network permission
+- The app targets SDK 37. From Android 17, reaching hosts on the local network needs the `ACCESS_LOCAL_NETWORK` runtime permission, also for sockets opened by native code.
+- It is asked for only when needed: when a host resolves to a private, link-local or `.local` address. Internet hosts never trigger it.
+- If it is refused, the connection error says why and links to the app's settings. Android reports a blocked TCP connection only as a timeout, so a timeout without the permission mentions it too.
+
 ### Key bar
 - Sits between terminal and keyboard: fixed keyboard toggle on the left, scrollable keys in the middle, fixed sessions button on the right.
 - Default keys: Esc, Tab, Ctrl, Alt, `~`, arrows, PgUp, PgDn, Home, End. Ctrl/Alt: tap for the next key, double-tap to lock, also applied to the soft keyboard through termlib's `ModifierManager`.

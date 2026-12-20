@@ -1,0 +1,309 @@
+//! Mosh sessions: start `mosh-server` over SSH, then continue over UDP.
+
+use mosh_client::{
+    Bootstrap, PredictionMode, Session as MoshSession, SessionError, SessionExit,
+    SessionReachability, SessionState, SessionTask,
+};
+use tokio::sync::{mpsc, watch};
+
+use crate::session::{
+    CloseReason, Command, Credentials, Ended, Events, SessionEvent, TerminalSize, close_requested,
+    ended,
+};
+use crate::ssh::{self, Connection, SshConfig};
+use crate::startup::Startup;
+
+const BOOTSTRAP_OUTPUT_LIMIT: usize = 4096;
+/// Tried in order. `mosh-server` only uses them if its own locale is not UTF-8.
+const LOCALES: [&str; 2] = ["en_US.UTF-8", "C.UTF-8"];
+/// One input command of the mosh client holds at most this much.
+const INPUT_CHUNK: usize = 16 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum LocalEcho {
+    /// Shows typed text right away when the connection is slow.
+    Adaptive,
+    Always,
+    Never,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct MoshConfig {
+    /// How to run `mosh-server`, for when it is not in the default path.
+    pub server_command: Option<String>,
+    /// A UDP port or a range such as `60000:60010`. The server chooses if absent.
+    pub port_range: Option<String>,
+    pub local_echo: LocalEcho,
+}
+
+impl MoshConfig {
+    fn prediction(&self) -> PredictionMode {
+        match self.local_echo {
+            LocalEcho::Adaptive => PredictionMode::Adaptive,
+            LocalEcho::Always => PredictionMode::Always,
+            LocalEcho::Never => PredictionMode::Never,
+        }
+    }
+
+    fn server_command(&self, locale: &str) -> Result<String, Ended> {
+        let given = |text: &Option<String>| {
+            text.as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        };
+        let program = given(&self.server_command).unwrap_or_else(|| "mosh-server".to_owned());
+        let mut command = format!("{program} new -s -c 256 -l LANG={locale}");
+        if let Some(ports) = given(&self.port_range) {
+            let valid = ports.split(':').count() <= 2
+                && ports.split(':').all(|port| port.parse::<u16>().is_ok());
+            if !valid {
+                return Err(ended(
+                    CloseReason::MoshUnavailable,
+                    "the UDP port range is not valid",
+                ));
+            }
+            command.push_str(" -p ");
+            command.push_str(&ports);
+        }
+        Ok(command)
+    }
+}
+
+async fn bootstrap(connection: &Connection, config: &MoshConfig) -> Result<Bootstrap, Ended> {
+    let mut text = String::new();
+    for locale in LOCALES {
+        let command = config.server_command(locale)?;
+        let output = connection.exec(&command, BOOTSTRAP_OUTPUT_LIMIT).await?;
+        if let Ok(bootstrap) = Bootstrap::parse(connection.peer, &output) {
+            return Ok(bootstrap);
+        }
+        text = String::from_utf8_lossy(&output).into_owned();
+        if !text.contains("UTF-8") {
+            break;
+        }
+    }
+    let detail = if text.contains("not found") || text.contains("No such file") {
+        "mosh-server is not installed on the server, or not in its path".to_owned()
+    } else {
+        let line = text
+            .lines()
+            .map(str::trim)
+            // Never show a line that may contain the session key.
+            .find(|line| !line.is_empty() && !line.contains("CONNECT"))
+            .unwrap_or("no usable answer");
+        format!("mosh-server did not start: {line}")
+    };
+    Err(ended(CloseReason::MoshUnavailable, detail))
+}
+
+/// Commands that arrived before there was a mosh session to give them to.
+#[derive(Default)]
+struct Early {
+    input: Vec<u8>,
+    suspended: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run(
+    ssh_config: SshConfig,
+    config: MoshConfig,
+    credentials: Credentials,
+    mut size: TerminalSize,
+    snippets: Vec<String>,
+    events: Events,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    mut close: watch::Receiver<bool>,
+) -> Ended {
+    let mut early = Early::default();
+    let connect_events = events.clone();
+    let connect = async {
+        let connection = ssh::connect(&ssh_config, credentials, &connect_events).await?;
+        connect_events.status("Starting mosh-server…").await;
+        let bootstrap = bootstrap(&connection, &config).await;
+        connection.disconnect().await;
+        bootstrap
+    };
+    tokio::pin!(connect);
+    let bootstrap = loop {
+        tokio::select! {
+            // First, because closing also cancels a pending question.
+            biased;
+            () = close_requested(&mut close) => return ended(CloseReason::LocalClose, ""),
+            result = &mut connect => match result {
+                Ok(bootstrap) => break bootstrap,
+                Err(reason) => return reason,
+            },
+            Some(command) = commands.recv() => match command {
+                Command::Write(data) => early.input.extend(data),
+                Command::Resize(new) => size = new,
+                Command::Suspend(reply) => {
+                    early.suspended = true;
+                    let _ = reply.send(None);
+                }
+                Command::Resume => early.suspended = false,
+                Command::NetworkChanged => {}
+            },
+        }
+    };
+
+    let server = bootstrap.server_addr();
+    events
+        .status(format!("Waiting for mosh on UDP port {}…", server.port()))
+        .await;
+    let connected = MoshSession::connect_with_prediction_mode(
+        bootstrap,
+        size.columns,
+        size.rows,
+        config.prediction(),
+    )
+    .await;
+    match connected {
+        Ok((session, task)) => {
+            let (reason, detail) =
+                drive(session, task, early, snippets, events, commands, close).await;
+            if detail == TIMED_OUT {
+                let detail = format!(
+                    "no answer from {} on UDP port {}; a firewall may be blocking it",
+                    server.ip(),
+                    server.port()
+                );
+                return ended(reason, detail);
+            }
+            (reason, detail)
+        }
+        Err(error) => describe(error),
+    }
+}
+
+pub(crate) async fn restore(
+    snapshot: Vec<u8>,
+    config: MoshConfig,
+    size: TerminalSize,
+    events: Events,
+    commands: mpsc::UnboundedReceiver<Command>,
+    close: watch::Receiver<bool>,
+) -> Ended {
+    let snapshot = zeroize::Zeroizing::new(snapshot);
+    match MoshSession::restore(&snapshot, config.prediction()).await {
+        Ok((session, task)) => {
+            let _ = session.resize(size.columns, size.rows).await;
+            drive(
+                session,
+                task,
+                Early::default(),
+                Vec::new(),
+                events,
+                commands,
+                close,
+            )
+            .await
+        }
+        Err(error) => describe(error),
+    }
+}
+
+const TIMED_OUT: &str = "timed out";
+
+fn describe(error: SessionError) -> Ended {
+    match error {
+        SessionError::ConnectionTimeout => ended(CloseReason::Network, TIMED_OUT),
+        SessionError::Io(kind) => ended(CloseReason::Network, kind.to_string()),
+        other => ended(CloseReason::Protocol, other.to_string()),
+    }
+}
+
+async fn drive(
+    mut session: MoshSession,
+    task: SessionTask,
+    early: Early,
+    snippets: Vec<String>,
+    events: Events,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    mut close: watch::Receiver<bool>,
+) -> Ended {
+    let mut reachability = session.subscribe_reachability();
+    let mut reachable = true;
+    let mut connected = false;
+    let mut closing = false;
+    let mut startup = Startup::new(snippets);
+    let Early {
+        input: early_input,
+        suspended: mut suspend_when_connected,
+    } = early;
+    let task = tokio::spawn(task.run());
+    send_input(&session, early_input).await;
+
+    loop {
+        if !connected && session.state() == SessionState::Active {
+            connected = true;
+            startup.restart();
+            events.send(SessionEvent::Connected).await;
+            if suspend_when_connected {
+                let _ = session.suspend().await;
+            }
+        }
+        // Sending to the session fails only when it has ended, and then the output
+        // ends as well.
+        tokio::select! {
+            output = session.next_output() => match output {
+                Some(data) => {
+                    startup.note_output();
+                    events.output(data).await;
+                }
+                None => break,
+            },
+            Some(changed) = reachability.changed() => {
+                let now = matches!(
+                    changed,
+                    SessionReachability::Responsive | SessionReachability::AwaitingPeer
+                );
+                if now != reachable {
+                    reachable = now;
+                    events.send(SessionEvent::Reachable { reachable }).await;
+                }
+            }
+            snippet = startup.next(), if connected => send_input(&session, snippet).await,
+            () = close_requested(&mut close), if !closing => {
+                closing = true;
+                session.close();
+            }
+            Some(command) = commands.recv() => match command {
+                Command::Write(data) => send_input(&session, data).await,
+                Command::Resize(size) => {
+                    let _ = session.resize(size.columns, size.rows).await;
+                }
+                Command::NetworkChanged => {
+                    let _ = session.rebind().await;
+                }
+                Command::Resume => {
+                    suspend_when_connected = false;
+                    let _ = session.resume().await;
+                }
+                Command::Suspend(reply) => {
+                    suspend_when_connected = !connected;
+                    let snapshot = if connected {
+                        session.suspend().await.ok().flatten()
+                    } else {
+                        None
+                    };
+                    let _ = reply.send(snapshot.map(|bytes| bytes.to_vec()));
+                }
+            },
+        }
+    }
+    match task.await {
+        Ok(Ok(SessionExit::RemoteClosed)) => ended(CloseReason::RemoteExit, ""),
+        Ok(Ok(_)) => ended(CloseReason::LocalClose, ""),
+        Ok(Err(error)) => describe(error),
+        Err(_) => ended(CloseReason::Protocol, "internal error in the mosh session"),
+    }
+}
+
+async fn send_input(session: &MoshSession, data: Vec<u8>) {
+    for chunk in data.chunks(INPUT_CHUNK) {
+        if session.send_input(chunk.to_vec()).await.is_err() {
+            return;
+        }
+    }
+}

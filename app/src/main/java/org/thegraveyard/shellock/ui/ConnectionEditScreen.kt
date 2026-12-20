@@ -2,6 +2,7 @@ package org.thegraveyard.shellock.ui
 
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Button
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
@@ -72,7 +73,7 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
     val portNumber = if (port.isBlank()) form.protocol.defaultPort else port.toIntOrNull()?.takeIf { it in 1..65535 }
     val valid = form.host.isNotBlank() && portNumber != null && validPorts(form.moshPorts.orEmpty())
 
-    fun save() {
+    fun save(connect: Boolean = false) {
         showErrors = true
         if (!valid) return
         scope.launchReporting(messages) {
@@ -91,15 +92,19 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
                 moshServer = form.moshServer?.trim()?.ifEmpty { null },
                 moshPorts = form.moshPorts?.trim()?.ifEmpty { null },
             )
-            container.database.connections().save(connection, startup.map(Snippet::id))
-            navigation.popBackStack()
+            val saved = container.database.connections().save(connection, startup.map(Snippet::id))
+            if (connect) {
+                navigation.showSession(container.sessions.open(connection.copy(id = saved)).id)
+            } else {
+                navigation.popBackStack()
+            }
         }
     }
 
     FormScreen(
         if (id == 0L) "New connection" else "Edit connection",
         onBack = navigation::popBackStack,
-        actions = { TextButton(::save) { Text("Save") } },
+        actions = { TextButton({ save() }) { Text("Save") } },
     ) {
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             Protocol.entries.forEachIndexed { index, protocol ->
@@ -126,6 +131,17 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
             placeholder = form.protocol.defaultPort.toString(), error = portNumber == null, keyboard = KeyboardType.Number,
         )
         NameField(form.name, { form = form.copy(name = it) }, "Name (optional)", form.host)
+
+        if (id == 0L) {
+            Button({ save(connect = true) }, Modifier.fillMaxWidth()) { Text("Save and connect") }
+            Hint(
+                if (form.protocol == Protocol.TELNET) {
+                    "Only the host is required."
+                } else {
+                    "Only the host is required. Shellock takes you through the rest, and can save your answers here."
+                },
+            )
+        }
 
         SectionTitle("Login")
         Choice(

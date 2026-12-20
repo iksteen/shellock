@@ -83,6 +83,18 @@ class SessionRulesTest {
     }
 
     @Test
+    fun onlyTheLoginThatWorkedIsKept() {
+        assertTrue(Learned().isEmpty)
+        // A password that was refused, followed by a key.
+        val learned = Learned("me").withLogin(blob, null).withLogin(null, 7)
+        assertEquals("me", learned.username)
+        assertNull(learned.password)
+        assertEquals(7L, learned.keyId)
+        // Then one that the user does not want to save.
+        assertNull(learned.withLogin(null, null).keyId)
+    }
+
+    @Test
     fun onlyWebLinksOpen() {
         assertEquals("https://a.org/x?y=1:2", webLink("https://a.org/x?y=1:2"))
         assertEquals("https://a.org/b", webLink("a.org/b"))

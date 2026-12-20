@@ -85,20 +85,46 @@ pub enum CloseReason {
     Protocol,
 }
 
+/// The stages of a connection attempt, in order. Not every protocol has all of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ConnectStep {
+    Connect,
+    Verify,
+    Login,
+    Mosh,
+}
+
+/// What a prompt is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum PromptKind {
+    Username,
+    /// A way to log in. With `password` there is one field for it; with `key` the
+    /// answer may also be `Session::answer_key`.
+    Login {
+        password: bool,
+        key: bool,
+    },
+    /// Questions from the server itself, such as a one-time code.
+    Server,
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]
 pub enum SessionEvent {
     /// Bytes for the terminal.
     Output { data: Vec<u8> },
-    /// Progress worth showing while connecting.
-    Status { message: String },
+    /// Progress worth showing while connecting. Never contains secrets.
+    Status { step: ConnectStep, message: String },
     /// The shell is usable.
     Connected,
     /// Answer with `Session::answer_host_key`.
     VerifyHostKey { key: HostKey },
     /// Answer with `Session::answer_prompt`.
     Prompt {
+        kind: PromptKind,
         title: String,
         instructions: String,
+        /// Why the previous answer, or a stored secret, did not work.
+        problem: Option<String>,
         fields: Vec<PromptField>,
     },
     /// Mosh only: the server stopped responding, or is back.
@@ -125,6 +151,13 @@ pub(crate) enum Command {
 enum Answer {
     HostKey(bool),
     Prompt(Option<Vec<String>>),
+    Key(Zeroizing<Vec<u8>>),
+}
+
+/// How the user chose to log in.
+pub(crate) enum LoginAnswer {
+    Password(Zeroizing<String>),
+    Key(Zeroizing<Vec<u8>>),
 }
 
 type PendingAnswer = Arc<Mutex<Option<oneshot::Sender<Answer>>>>;
@@ -150,9 +183,9 @@ impl Events {
         self.send(SessionEvent::Output { data: data.into() }).await;
     }
 
-    pub(crate) async fn status(&self, message: impl Into<String>) {
+    pub(crate) async fn status(&self, step: ConnectStep, message: impl Into<String>) {
         let message = message.into();
-        self.send(SessionEvent::Status { message }).await;
+        self.send(SessionEvent::Status { step, message }).await;
     }
 
     async fn ask(&self, question: SessionEvent) -> Option<Answer> {
@@ -172,18 +205,50 @@ impl Events {
     /// Returns `None` when the user cancels, otherwise one answer per field.
     pub(crate) async fn prompt(
         &self,
+        kind: PromptKind,
         title: impl Into<String>,
         instructions: impl Into<String>,
+        problem: Option<String>,
         fields: Vec<PromptField>,
     ) -> Option<Vec<String>> {
         let expected = fields.len();
         let question = SessionEvent::Prompt {
+            kind,
             title: title.into(),
             instructions: instructions.into(),
+            problem,
             fields,
         };
         match self.ask(question).await {
             Some(Answer::Prompt(Some(answers))) if answers.len() == expected => Some(answers),
+            _ => None,
+        }
+    }
+
+    /// Lets the user choose between the ways to log in that the server accepts.
+    pub(crate) async fn ask_login(
+        &self,
+        title: impl Into<String>,
+        problem: Option<String>,
+        password: bool,
+        key: bool,
+    ) -> Option<LoginAnswer> {
+        let field = PromptField {
+            label: "Password".to_owned(),
+            echo: false,
+        };
+        let question = SessionEvent::Prompt {
+            kind: PromptKind::Login { password, key },
+            title: title.into(),
+            instructions: String::new(),
+            problem,
+            fields: if password { vec![field] } else { Vec::new() },
+        };
+        match self.ask(question).await {
+            Some(Answer::Prompt(Some(mut answers))) if password && answers.len() == 1 => {
+                Some(LoginAnswer::Password(Zeroizing::new(answers.remove(0))))
+            }
+            Some(Answer::Key(data)) if key => Some(LoginAnswer::Key(data)),
             _ => None,
         }
     }
@@ -343,6 +408,11 @@ impl Session {
     /// `None` cancels the connection attempt.
     pub fn answer_prompt(&self, answers: Option<Vec<String>>) {
         self.answer(Answer::Prompt(answers));
+    }
+
+    /// Answers a login prompt with an unencrypted OpenSSH private key.
+    pub fn answer_key(&self, private_key: Vec<u8>) {
+        self.answer(Answer::Key(Zeroizing::new(private_key)));
     }
 
     /// Ends the session. A final `Closed` event follows.

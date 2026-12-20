@@ -14,8 +14,8 @@ use tokio::time::timeout;
 use zeroize::Zeroizing;
 
 use crate::session::{
-    CloseReason, Command, Ended, Events, HostKey, PromptField, Secrets, SessionEvent, TerminalSize,
-    ended,
+    CloseReason, Command, ConnectStep, Ended, Events, HostKey, LoginAnswer, PromptField,
+    PromptKind, Secrets, SessionEvent, TerminalSize, ended,
 };
 use crate::startup::Startup;
 
@@ -232,7 +232,10 @@ pub(crate) async fn connect(
     events: &Events,
 ) -> Result<Connection, Ended> {
     events
-        .status(format!("Connecting to {}…", config.host))
+        .status(
+            ConnectStep::Connect,
+            format!("Connecting to {}…", config.host),
+        )
         .await;
     let stream = connect_tcp(&config.host, config.port).await?;
     let peer = stream
@@ -240,6 +243,15 @@ pub(crate) async fn connect(
         .map_err(|error| ended(CloseReason::Network, error.to_string()))?
         .ip()
         .to_canonical();
+    events
+        .status(
+            ConnectStep::Connect,
+            format!("Connected to {peer}, port {}", config.port),
+        )
+        .await;
+    events
+        .status(ConnectStep::Verify, "Checking the server's identity…")
+        .await;
 
     let client_config = client::Config {
         client_id: russh::SshId::Standard(Cow::Borrowed("SSH-2.0-shellock")),
@@ -276,7 +288,7 @@ pub(crate) async fn connect(
         outcome,
         peer,
     };
-    events.status("Authenticating…").await;
+    events.status(ConnectStep::Login, "Logging in…").await;
     authenticate(&mut connection, secrets, events).await?;
     Ok(connection)
 }
@@ -330,24 +342,24 @@ async fn authenticate(
                 echo: true,
             };
             let mut answers = events
-                .prompt("Log in", "", vec![field])
+                .prompt(PromptKind::Username, "Log in", "", None, vec![field])
                 .await
                 .ok_or_else(cancelled)?;
             answers.remove(0)
         }
     };
-    let key = match private_key {
-        Some(data) => Some(PrivateKey::from_openssh(data.as_slice()).map_err(|_| {
-            ended(
-                CloseReason::AuthenticationFailed,
-                "the stored key is damaged",
-            )
-        })?),
-        None => None,
+    let damaged = || {
+        ended(
+            CloseReason::AuthenticationFailed,
+            "the stored key is damaged",
+        )
     };
-    let mut key = key.map(Arc::new);
-    let had_key = key.is_some();
-    let mut saved_password = password
+    let mut key = private_key
+        .map(|data| PrivateKey::from_openssh(data.as_slice()))
+        .transpose()
+        .map_err(|_| damaged())?;
+    let mut key_tried = false;
+    let mut password = password
         .map(|bytes| std::str::from_utf8(&bytes).map(|text| Zeroizing::new(text.to_owned())))
         .transpose()
         .map_err(|_| {
@@ -358,6 +370,7 @@ async fn authenticate(
         })?
         .filter(|text| !text.is_empty());
 
+    let status = async |message: String| events.status(ConnectStep::Login, message).await;
     let mut progress = Progress {
         remaining: Vec::new(),
         done: false,
@@ -365,17 +378,30 @@ async fn authenticate(
     // Reveals which methods the server wants.
     let result = connection.handle.authenticate_none(&username).await;
     progress.update(result.map_err(|error| connection.lost(error.to_string()))?);
+    if !progress.done {
+        let methods: Vec<&str> = progress.remaining.iter().map(Into::into).collect();
+        status(format!("The server accepts: {}", methods.join(", "))).await;
+    }
 
-    let mut password_attempts = 0;
+    let mut problem: Option<String> = None;
+    let mut halfway = false;
+    let mut login_attempts = 0;
     let mut interactive_attempts = 0;
     while !progress.done {
         let fail = |error: russh::Error| ended(CloseReason::Network, error.to_string());
         if connection.handle.is_closed() {
             return Err(connection.lost("the server closed the connection during login"));
         }
-        if progress.allows(MethodKind::PublicKey)
-            && let Some(key) = key.take()
-        {
+        let by_key = progress.allows(MethodKind::PublicKey);
+        let by_password = progress.allows(MethodKind::Password);
+        let by_questions = progress.allows(MethodKind::KeyboardInteractive)
+            && interactive_attempts < INTERACTIVE_ATTEMPTS;
+        // Most servers ask for the password as a question. Before that, the user should be able
+        // to choose a key; not halfway, when the next question is more likely about a code.
+        let choose_first = by_questions && by_key && !halfway && password.is_none();
+
+        if by_key && let Some(key) = key.take() {
+            key_tried = true;
             let hash = if key.algorithm().is_rsa() {
                 // Without the extension the server predates it; SHA-2 is still the best guess.
                 match connection
@@ -386,9 +412,9 @@ async fn authenticate(
                 {
                     Some(Some(hash)) => Some(hash),
                     Some(None) => {
-                        events
-                            .status("The server only supports insecure RSA signatures")
-                            .await;
+                        let reason = "The server only supports insecure RSA signatures";
+                        status(reason.to_owned()).await;
+                        problem = Some(reason.to_owned());
                         continue;
                     }
                     None => Some(HashAlg::Sha512),
@@ -396,57 +422,98 @@ async fn authenticate(
             } else {
                 None
             };
+            status(format!("Trying the key ({})…", key.algorithm())).await;
+            let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
             let result = connection
                 .handle
-                .authenticate_publickey(&username, PrivateKeyWithHashAlg::new(key, hash))
-                .await;
-            progress.update(result.map_err(fail)?);
-        } else if progress.allows(MethodKind::Password)
-            && (saved_password.is_some() || password_attempts < INTERACTIVE_ATTEMPTS)
-        {
-            let password = match saved_password.take() {
-                Some(password) => password,
-                None => {
-                    password_attempts += 1;
-                    let field = PromptField {
-                        label: "Password".to_owned(),
-                        echo: false,
-                    };
-                    let mut answers = events
-                        .prompt(format!("Password for {username}"), "", vec![field])
-                        .await
-                        .ok_or_else(cancelled)?;
-                    Zeroizing::new(answers.remove(0))
-                }
-            };
+                .authenticate_publickey(&username, key)
+                .await
+                .map_err(fail)?;
+            problem = explain(&result, "The server did not accept the key");
+            halfway |= is_partial(&result);
+            progress.update(result);
+        } else if by_password && let Some(password) = password.take() {
+            status("Sending the password…".to_owned()).await;
             let result = connection
                 .handle
                 .authenticate_password(&username, password.as_str())
-                .await;
-            progress.update(result.map_err(fail)?);
-        } else if progress.allows(MethodKind::KeyboardInteractive)
-            && interactive_attempts < INTERACTIVE_ATTEMPTS
+                .await
+                .map_err(fail)?;
+            problem = explain(&result, "The server did not accept the password");
+            halfway |= is_partial(&result);
+            progress.update(result);
+        } else if login_attempts < INTERACTIVE_ATTEMPTS
+            && (by_password || choose_first || by_key && !by_questions)
         {
-            interactive_attempts += 1;
-            let saved = saved_password.take();
-            let result =
-                keyboard_interactive(&mut connection.handle, &username, saved, events).await;
-            match result.map_err(fail)? {
-                Some(result) => progress.update(result),
-                None => return Err(cancelled()),
+            login_attempts += 1;
+            if password.take().is_some() {
+                problem = Some("This server does not accept passwords".to_owned());
             }
+            let title = format!("Log in as {username}");
+            match events
+                .ask_login(title, problem.take(), by_password || by_questions, by_key)
+                .await
+                .ok_or_else(cancelled)?
+            {
+                LoginAnswer::Password(text) => password = Some(text),
+                LoginAnswer::Key(data) => {
+                    key = Some(PrivateKey::from_openssh(data.as_slice()).map_err(|_| damaged())?);
+                }
+            }
+        } else if by_questions {
+            interactive_attempts += 1;
+            let given = password.take();
+            let result = keyboard_interactive(
+                &mut connection.handle,
+                &username,
+                given,
+                problem.take(),
+                events,
+            )
+            .await
+            .map_err(fail)?
+            .ok_or_else(cancelled)?;
+            problem = explain(&result, "The server did not accept that answer");
+            halfway |= is_partial(&result);
+            progress.update(result);
         } else {
-            let detail = if had_key && progress.remaining == [MethodKind::PublicKey] {
+            let detail = if key_tried && progress.remaining == [MethodKind::PublicKey] {
                 "the server did not accept the key"
-            } else if progress.allows(MethodKind::PublicKey) && !had_key {
-                "login failed; this server may require a key"
             } else {
                 "the server did not accept the login"
             };
             return Err(ended(CloseReason::AuthenticationFailed, detail));
         }
+        if let Some(problem) = &problem {
+            status(problem.clone()).await;
+        }
     }
+    status(format!("Logged in as {username}")).await;
     Ok(())
+}
+
+/// Whether the server wants something else in addition.
+fn is_partial(result: &AuthResult) -> bool {
+    matches!(
+        result,
+        AuthResult::Failure {
+            partial_success: true,
+            ..
+        }
+    )
+}
+
+/// Whether a question asks for the account's password, and not for a new or one-time one.
+fn asks_password(label: &str) -> bool {
+    // OpenSSH puts "(user@host)" in front of it.
+    let label = label.rsplit(')').next().unwrap_or(label);
+    label.trim().eq_ignore_ascii_case("password")
+}
+
+/// The message for an attempt that brought the login no further.
+fn explain(result: &AuthResult, message: &str) -> Option<String> {
+    let rejected = matches!(result, AuthResult::Failure { .. }) && !is_partial(result);
+    rejected.then(|| message.to_owned())
 }
 
 /// Returns `None` when the user cancels.
@@ -454,6 +521,7 @@ async fn keyboard_interactive(
     handle: &mut Handle<Client>,
     username: &str,
     mut saved_password: Option<Zeroizing<String>>,
+    mut problem: Option<String>,
     events: &Events,
 ) -> Result<Option<AuthResult>, russh::Error> {
     let mut response = handle
@@ -486,7 +554,7 @@ async fn keyboard_interactive(
         {
             vec![password.to_string()]
         } else {
-            let fields = prompts
+            let fields: Vec<PromptField> = prompts
                 .into_iter()
                 .map(|prompt| PromptField {
                     label: prompt.prompt.trim().trim_end_matches(':').to_owned(),
@@ -498,7 +566,17 @@ async fn keyboard_interactive(
             } else {
                 name
             };
-            match events.prompt(title, instructions, fields).await {
+            let kind = match fields.as_slice() {
+                [only] if !only.echo && asks_password(&only.label) => PromptKind::Login {
+                    password: true,
+                    key: false,
+                },
+                _ => PromptKind::Server,
+            };
+            match events
+                .prompt(kind, title, instructions, problem.take(), fields)
+                .await
+            {
                 Some(answers) => answers,
                 None => return Ok(None),
             }

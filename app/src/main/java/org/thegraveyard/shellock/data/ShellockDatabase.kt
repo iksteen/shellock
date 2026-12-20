@@ -34,11 +34,20 @@ abstract class ConnectionDao {
     )
     abstract suspend fun startupSnippets(connectionId: Long): List<Snippet>
 
+    /** Adds what was entered while connecting. Null leaves a field as it is. */
+    @Query(
+        "UPDATE connection SET username = COALESCE(:username, username), " +
+            "password = COALESCE(:password, password), keyId = COALESCE(:keyId, keyId) WHERE id = :id",
+    )
+    abstract suspend fun keepLogin(id: Long, username: String?, password: ByteArray?, keyId: Long?)
+
+    /** Returns the connection's ID. */
     @Transaction
-    open suspend fun save(connection: Connection, snippetIds: List<Long>) {
+    open suspend fun save(connection: Connection, snippetIds: List<Long>): Long {
         val id = upsert(connection).takeIf { it != -1L } ?: connection.id
         clearSnippets(id)
         insertSnippets(snippetIds.mapIndexed { index, snippet -> StartupSnippet(id, index, snippet) })
+        return id
     }
 
     @Query("DELETE FROM connection WHERE id = :id")

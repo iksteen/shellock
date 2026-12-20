@@ -91,7 +91,7 @@ private fun ConnectionItem(connection: Connection, onOpen: () -> Unit, onEdit: (
 )
 
 fun describe(session: TerminalSession): String = when (val state = session.state) {
-    is SessionState.Connecting -> state.message
+    is SessionState.Connecting -> if (session.question != null) "Waiting for your answer" else state.message
     SessionState.Connected -> if (session.reachable) "Connected" else "Waiting for the server…"
     SessionState.Paused -> if (session.detached) "Paused · tap to resume" else "Paused"
     is SessionState.Closed -> state.detail.ifEmpty { "Disconnected" }

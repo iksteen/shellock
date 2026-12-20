@@ -9,7 +9,7 @@ use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use crate::session::{
-    CloseReason, Command, Ended, Events, Secrets, SessionEvent, TerminalSize, ended,
+    CloseReason, Command, ConnectStep, Ended, Events, Secrets, SessionEvent, TerminalSize, ended,
 };
 use crate::ssh::connect_tcp;
 use crate::startup::Startup;
@@ -311,7 +311,10 @@ pub(crate) async fn run(
     mut commands: mpsc::UnboundedReceiver<Command>,
 ) -> Ended {
     events
-        .status(format!("Connecting to {}…", config.host))
+        .status(
+            ConnectStep::Connect,
+            format!("Connecting to {}…", config.host),
+        )
         .await;
     let stream = match connect_tcp(&config.host, config.port).await {
         Ok(stream) => stream,

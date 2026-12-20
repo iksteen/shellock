@@ -36,8 +36,8 @@ All protocols expose one interface: connect, write, resize, close, and an event 
 
 ### SSH
 - russh with mlkem768x25519 and curve25519 key exchange. No SHA-1, CBC or `ssh-rsa` signatures by default.
-- Auth order: key, then password, then keyboard-interactive (covers 2FA).
-- Trust on first use with fingerprint confirmation. A changed host key blocks the connection with an explicit warning. A key of another type than the known one counts as changed: known types are negotiated first.
+- Auth order: stored key, then stored password, then whatever the user chooses, then keyboard-interactive (covers 2FA).
+- Trust on first use with fingerprint confirmation, or for one connection only. A changed host key blocks the connection with an explicit warning. A key of another type than the known one counts as changed: known types are negotiated first.
 
 ### Keys
 - Generate: Ed25519, mldsa44-ed25519, RSA (default 4096, minimum 3072), ECDSA (default P-256, also P-384/P-521).
@@ -56,6 +56,13 @@ All protocols expose one interface: connect, write, resize, close, and an event 
 ### Identities and connections
 - `Key`, `Identity` (username, password?, key?, always-ask), `Connection` (protocol, host, port, identity?, override username/password/key, snippets, background policy, mosh options), `Snippet`, `KnownHost`.
 - Each field resolves separately: connection override, then identity, then prompt. A connection works with no identity at all.
+
+### Connecting
+- A guided screen in the style of Termius covers the terminal until the shell is usable: Connect, Verify, Log in, and for mosh a fourth step. Each step asks at most one question at a time. Telnet has one step: its login happens in the terminal.
+- If the server accepts both, the user picks password or key on the spot, also after a rejected attempt, and can add a key without losing the connection attempt.
+- Answers can be saved with the connection. That happens only after a successful login, so a mistyped password never replaces anything. Saving a password is off by default, because it needs the vault.
+- A failure names the step and the reason, and offers Try again and Edit connection. The log has every step, and never contains secrets.
+- The terminal already exists underneath, so that the server gets the real window size from the start. Back or the cross cancels the attempt.
 
 ### Snippets
 - A reusable library. Each connection has an ordered list, typed into the shell once output first settles after connect. They are also available from the session menu.

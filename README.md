@@ -10,6 +10,10 @@ working in a real Unix shell from a touch keyboard, without being careless with 
 
 ### Connections
 - SSH, mosh and telnet, several sessions at once, with a session manager to switch between them.
+- **Connecting is guided, step by step**: connect, verify the server, log in. A host is all you
+  have to enter. Shellock asks for the rest when it is needed, lets you choose between a password
+  and a key, and saves your answers once they work, if you want. When something fails you see at
+  which step and why, with a log, and can correct it and try again.
 - **Mosh pauses in the background.** No traffic and no timers while Shellock is not on screen.
   It picks up where it left off when you return, also after a network change or after Android has
   killed the app.

@@ -33,6 +33,9 @@ import org.thegraveyard.shellock.data.Protocol
 import org.thegraveyard.shellock.data.SettingsStore
 import org.thegraveyard.shellock.data.ShellockDatabase
 import org.thegraveyard.shellock.data.Snippet
+import org.thegraveyard.shellock.data.SshKey
+import org.thegraveyard.shellock.vault.Sealer
+import org.thegraveyard.shellock.vault.Secret
 import org.thegraveyard.shellock.vault.Vault
 import org.thegraveyard.shellock.vault.VaultException
 
@@ -70,6 +73,7 @@ class SessionManager(
                 }
                 TerminalSession(info.id, info.title, connection, scope, ::onEvent).apply {
                     detached = true
+                    established = true
                     state = SessionState.Paused
                 }
             }
@@ -105,11 +109,13 @@ class SessionManager(
     }
 
     private fun connect(session: TerminalSession) {
-        session.state = SessionState.Connecting("Connecting…")
+        session.begin()
         attempts[session.id]?.cancel()
         attempts[session.id] = scope.launch {
             try {
                 val connection = database.connections().get(session.connection.id) ?: session.connection
+                // Edited since the last attempt.
+                if (connection.title != session.connection.title) session.title = title(connection)
                 session.connection = connection
                 val login = database.loginFor(connection)
                 requestPermissions(session)
@@ -135,7 +141,7 @@ class SessionManager(
                 pauseIfLate()
                 SessionService.update(context, this@SessionManager)
             } catch (e: VaultException) {
-                session.state = SessionState.Closed(null, e.message.orEmpty())
+                session.fail(e.message.orEmpty())
             }
         }
     }
@@ -169,11 +175,22 @@ class SessionManager(
             is SessionEvent.VerifyHostKey -> scope.launch {
                 val known = database.knownHosts().forHost(hostName(session.connection), session.connection.port)
                 when (val verdict = judgeHostKey(known, event.key)) {
-                    HostKeyVerdict.Trusted -> session.answerHostKey(true)
-                    HostKeyVerdict.Unknown -> session.question = Question.NewHostKey(event.key)
-                    is HostKeyVerdict.Changed -> session.question = Question.ChangedHostKey(event.key, verdict.known)
+                    HostKeyVerdict.Trusted -> {
+                        session.note("The server's key is the known one (${event.key.fingerprint})")
+                        session.answerHostKey(true)
+                    }
+                    HostKeyVerdict.Unknown -> {
+                        session.note("The server's key is new (${event.key.fingerprint})")
+                        session.question = Question.NewHostKey(event.key)
+                    }
+                    is HostKeyVerdict.Changed -> {
+                        session.note("The server's key has changed (${event.key.fingerprint})")
+                        session.question = Question.ChangedHostKey(event.key, verdict.known)
+                    }
                 }
             }
+
+            is SessionEvent.Connected -> keepLearned(session)
 
             is SessionEvent.Closed -> SessionService.update(context, this)
 
@@ -195,6 +212,47 @@ class SessionManager(
                 HostKeyVerdict.Trusted -> session.answerHostKey(true)
                 is HostKeyVerdict.Changed -> session.question = Question.ChangedHostKey(key, verdict.known)
             }
+        }
+    }
+
+    private fun keepLearned(session: TerminalSession) {
+        val learned = session.learned
+        session.learned = Learned()
+        if (learned.isEmpty) return
+        // Only these fields: the connection may have been edited in the meantime.
+        scope.launch {
+            database.connections().keepLogin(session.connection.id, learned.username, learned.password, learned.keyId)
+        }
+    }
+
+    /** The answer to a question for a username. */
+    fun answerUsername(session: TerminalSession, username: String, save: Boolean) {
+        session.learned = Learned(username.takeIf { save })
+        session.answerPrompt(listOf(username))
+    }
+
+    /**
+     * Logs in with a password. It is saved only once the server has accepted it.
+     *
+     * @throws VaultException if it cannot be saved; the question then remains.
+     */
+    suspend fun answerPassword(session: TerminalSession, question: Question, password: String, save: Boolean) {
+        val sealed = if (save) vault.access { it.seal(Secret.PASSWORD, password.toByteArray()) } else null
+        if (session.question !== question) return // The server gave up waiting.
+        session.learned = session.learned.withLogin(sealed, null)
+        session.answerPrompt(listOf(password))
+    }
+
+    /** Logs in with a key. @throws VaultException if it cannot be read; the question then remains. */
+    suspend fun answerKey(session: TerminalSession, question: Question, key: SshKey, save: Boolean) {
+        val open = { sealer: Sealer -> sealer.open(Secret.PRIVATE_KEY, key.privateKey) }
+        val privateKey = if (key.alwaysAsk) vault.accessAskingAlways(open) else vault.access(open)
+        try {
+            if (session.question !== question) return
+            session.learned = session.learned.withLogin(null, key.id.takeIf { save })
+            session.answerKey(privateKey)
+        } finally {
+            privateKey.fill(0)
         }
     }
 

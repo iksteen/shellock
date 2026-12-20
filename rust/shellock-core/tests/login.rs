@@ -14,6 +14,7 @@ enum Policy {
     Password,
     Interactive,
     KeyThenCode,
+    KeyOrQuestions,
 }
 
 struct Server {
@@ -35,6 +36,7 @@ impl Server {
             Policy::Interactive => &[MethodKind::KeyboardInteractive],
             Policy::KeyThenCode if self.key_accepted => &[MethodKind::KeyboardInteractive],
             Policy::KeyThenCode => &[MethodKind::PublicKey],
+            Policy::KeyOrQuestions => &[MethodKind::PublicKey, MethodKind::KeyboardInteractive],
         }
     }
 }
@@ -58,6 +60,9 @@ impl Handler for Server {
         _: &str,
         _: russh::server::VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
+        if matches!(self.policy, Policy::KeyOrQuestions) {
+            return Ok(Auth::Accept);
+        }
         self.key_accepted = true;
         Ok(reject(self.methods(), true))
     }
@@ -223,4 +228,47 @@ fn cancelling_or_failing_ends_the_attempt() {
     assert!(matches!(client.next(), SessionEvent::Prompt { .. }));
     client.session.disconnect();
     assert_eq!(client.expect_closed().0, CloseReason::LocalClose);
+}
+
+#[test]
+fn offers_the_choice_between_a_password_and_a_key() {
+    use shellock_core::keys::{KeySpec, generate_key};
+    use shellock_core::session::PromptKind;
+
+    let choose = |client: &mut Client| {
+        let SessionEvent::Prompt { kind, fields, .. } = client.next() else {
+            panic!("expected a prompt");
+        };
+        let (password, key) = (true, true);
+        assert_eq!(kind, PromptKind::Login { password, key });
+        assert_eq!(fields.len(), 1);
+    };
+    let mut client = connect(Policy::KeyOrQuestions, login(Some("me"), None));
+    choose(&mut client);
+    client.session.answer_prompt(Some(vec!["wrong".to_owned()]));
+    // Still with both ways, because a mistyped password is no reason to lose the other.
+    choose(&mut client);
+    // The password answers the server's own question, without asking again.
+    client
+        .session
+        .answer_prompt(Some(vec!["secret".to_owned()]));
+    client.expect_connected();
+
+    let key = generate_key(KeySpec::Ed25519, String::new()).unwrap();
+    let mut client = connect(Policy::KeyOrQuestions, login(Some("me"), None));
+    choose(&mut client);
+    client.session.answer_key(key.private_key);
+    client.expect_connected();
+}
+
+#[test]
+fn says_why_it_asks_again() {
+    let mut client = connect(Policy::Password, login(Some("me"), Some("outdated")));
+    let SessionEvent::Prompt { problem, .. } = client.next() else {
+        panic!("expected a prompt");
+    };
+    assert_eq!(
+        problem.as_deref(),
+        Some("The server did not accept the password")
+    );
 }

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -55,6 +56,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -156,6 +158,8 @@ fun EmptyState(title: String, hint: String, modifier: Modifier = Modifier) {
     }
 }
 
+private fun imeAction(onDone: (() -> Unit)?) = if (onDone != null) ImeAction.Done else ImeAction.Unspecified
+
 /** Text that is not prose: no capitals, corrections or suggestions. */
 @Composable
 fun CodeField(
@@ -168,6 +172,7 @@ fun CodeField(
     error: Boolean = false,
     keyboard: KeyboardType = KeyboardType.Ascii,
     singleLine: Boolean = true,
+    onDone: (() -> Unit)? = null,
 ) = OutlinedTextField(
     value, onChange, modifier.fillMaxWidth(),
     label = { Text(label) },
@@ -175,7 +180,10 @@ fun CodeField(
     supportingText = supporting?.let { { Text(it) } },
     isError = error,
     singleLine = singleLine,
-    keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = keyboard),
+    keyboardOptions = KeyboardOptions(
+        KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = keyboard, imeAction = imeAction(onDone),
+    ),
+    keyboardActions = KeyboardActions(onDone = { onDone?.invoke() }),
 )
 
 @Composable
@@ -196,6 +204,7 @@ fun PasswordField(
     modifier: Modifier = Modifier,
     supporting: String? = null,
     error: Boolean = false,
+    onDone: (() -> Unit)? = null,
 ) {
     var visible by remember { mutableStateOf(false) }
     OutlinedTextField(
@@ -206,7 +215,10 @@ fun PasswordField(
         singleLine = true,
         visualTransformation = if (visible) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
         trailingIcon = { TextButton({ visible = !visible }) { Text(if (visible) "Hide" else "Show") } },
-        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
+        keyboardOptions = KeyboardOptions(
+            KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = imeAction(onDone),
+        ),
+        keyboardActions = KeyboardActions(onDone = { onDone?.invoke() }),
     )
 }
 

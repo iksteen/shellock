@@ -1,9 +1,6 @@
 package org.thegraveyard.shellock.ui
 
-import android.content.Intent
 import android.content.ClipboardManager
-import android.net.Uri
-import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -19,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imeAnimationSource
 import androidx.compose.foundation.layout.imeAnimationTarget
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.mandatorySystemGestures
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -32,7 +30,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SnackbarHost
@@ -44,7 +41,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,6 +52,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -64,19 +61,18 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import kotlinx.coroutines.delay
+import org.connectbot.terminal.MouseMode
+import org.connectbot.terminal.Terminal
 import org.thegraveyard.shellock.data.BackgroundPolicy
 import org.thegraveyard.shellock.data.Protocol
 import org.thegraveyard.shellock.keybar.KeyAction
 import org.thegraveyard.shellock.keybar.KeyBar
 import org.thegraveyard.shellock.keybar.StickyModifiers
-import org.thegraveyard.shellock.session.Question
 import org.thegraveyard.shellock.session.SessionState
 import org.thegraveyard.shellock.session.TerminalBackground
 import org.thegraveyard.shellock.session.TerminalForeground
 import org.thegraveyard.shellock.session.TerminalSession
-import org.thegraveyard.shellock.core.CloseReason
-import org.connectbot.terminal.MouseMode
-import org.connectbot.terminal.Terminal
 
 /** Types what a key on the bar stands for, with the active Ctrl and Alt. */
 private fun TerminalSession.press(action: KeyAction, modifiers: StickyModifiers) {
@@ -140,15 +136,25 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
     LaunchedEffect(session.detached) { if (session.detached) container.sessions.reattach(session) }
 
     // A sheet or dialog borrows the keyboard, which returns when that closes.
-    val covered = sheet || leaving || link != null || session.question != null
+    val covered = sheet || leaving || link != null || !session.established
 
-    // Not before, because the connection may have questions of its own first.
+    // Not before, because connecting may take a keyboard of its own.
     val connected = session.state == SessionState.Connected
     LaunchedEffect(connected) { if (connected) keyboardWanted = true }
 
+    // Only once it has settled: the keyboard of the last question is still closing at first.
+    val keyboardOpen = WindowInsets.isImeVisible && !covered
+    LaunchedEffect(keyboardOpen) {
+        if (keyboardOpen) {
+            delay(500)
+            keyboardSeen = true
+        }
+    }
+
     fun leave() {
         when {
-            session.isClosed -> container.sessions.close(session)
+            // Connecting is something to finish or to abandon.
+            session.isClosed || !session.established -> container.sessions.close(session)
             session.isMosh -> {}
             else -> when (container.sessions.policy(session)) {
                 BackgroundPolicy.ASK -> {
@@ -169,11 +175,15 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
     }
 
     val density = LocalDensity.current
-    val keyboardMoving = WindowInsets.imeAnimationSource.getBottom(density) != WindowInsets.imeAnimationTarget.getBottom(density)
+    val keyboardTarget = WindowInsets.imeAnimationTarget.getBottom(density)
+    val keyboardMoving = WindowInsets.imeAnimationSource.getBottom(density) != keyboardTarget
+    val connecting = !session.established
     Box(Modifier.fillMaxSize().background(TerminalBackground)) {
         // The system takes swipes along the bottom edge, also when it draws nothing there.
         val insets = WindowInsets.safeDrawing.union(WindowInsets.mandatorySystemGestures.only(WindowInsetsSides.Bottom))
-        Column(Modifier.fillMaxSize().windowInsetsPadding(insets)) {
+        // Also there while connecting, so that the server gets the right size from the start.
+        val hidden = if (connecting) Modifier.clearAndSetSemantics { } else Modifier
+        Column(Modifier.fillMaxSize().windowInsetsPadding(insets).then(hidden)) {
             StatusStrip(session)
             key(settings.fontSize) {
                 Terminal(
@@ -182,20 +192,22 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
                     initialFontSize = settings.fontSize.sp,
                     backgroundColor = TerminalBackground,
                     foregroundColor = TerminalForeground,
-                    keyboardEnabled = true,
+                    keyboardEnabled = !connecting,
                     showSoftKeyboard = keyboardWanted && !covered,
                     focusRequester = focus,
                     onTerminalTap = { keyboardWanted = true },
                     onImeVisibilityChanged = { visible ->
                         // Also notices when the user closes the keyboard with a gesture.
-                        if (!visible && keyboardSeen && !covered) keyboardWanted = false
-                        keyboardSeen = visible
+                        if (!visible) {
+                            if (keyboardSeen && !covered) keyboardWanted = false
+                            keyboardSeen = false
+                        }
                     },
                     modifierManager = modifiers,
                     onHyperlinkClick = { link = webLink(it) },
                     onPasteRequest = ::paste,
                     // The remote program would redraw itself for every step of the animation.
-                    resizeSuspended = keyboardMoving,
+                    resizeSuspended = keyboardMoving || connecting && keyboardTarget > 0,
                     mouseEnabled = session.mouseEnabled,
                 )
             }
@@ -206,10 +218,12 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
                 onAction = { session.press(it, modifiers) },
             )
         }
+        if (connecting) {
+            ConnectScreen(session, onClose = ::leave) { navigation.navigate(it) }
+        }
         SnackbarHost(LocalMessages.current, Modifier.align(Alignment.BottomCenter).safeDrawingPadding())
     }
 
-    session.question?.let { QuestionDialog(session, it) }
     if (sheet) SessionSheet(session, navigation, ::paste) { sheet = false }
     link?.let { target ->
         // The text of a link can say something else than where it leads.
@@ -283,13 +297,11 @@ private fun KeepScreenOn(on: Boolean) {
 @Composable
 private fun StatusStrip(session: TerminalSession) {
     val container = LocalContainer.current
-    val context = LocalContext.current
     val state = session.state
+    if (!session.established) return
     val telnet = session.connection.protocol == Protocol.TELNET
     if (state == SessionState.Connected && session.reachable && !telnet) return
     val closed = state as? SessionState.Closed
-    val needsPermission = session.localNetworkRefused &&
-        (state is SessionState.Connecting || closed?.reason == CloseReason.NETWORK)
     val failed = closed != null && !closed.isNormal
     Surface(
         Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
@@ -302,18 +314,6 @@ private fun StatusStrip(session: TerminalSession) {
                 } else {
                     Text(describe(session), style = MaterialTheme.typography.bodyMedium)
                 }
-                if (needsPermission) {
-                    Text(
-                        "Shellock may not connect to devices on the local network. Allow “Nearby devices” in the app's settings.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-            if (needsPermission) {
-                TextButton({
-                    val uri = Uri.fromParts("package", context.packageName, null)
-                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri))
-                }) { Text("Settings") }
             }
             if (closed != null) TextButton({ container.sessions.reconnect(session) }) { Text("Reconnect") }
             if (session.detached) TextButton({ container.sessions.reattach(session) }) { Text("Resume") }
@@ -393,78 +393,4 @@ private fun SessionSheet(session: TerminalSession, navigation: NavHostController
             }
         }
     }
-}
-
-@Composable
-private fun QuestionDialog(session: TerminalSession, question: Question) {
-    val manager = LocalContainer.current.sessions
-    when (question) {
-        is Question.NewHostKey -> AlertDialog(
-            // Deliberately not dismissed by a stray touch.
-            onDismissRequest = {},
-            title = { Text("Is this the right server?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("This is the first connection to ${question.key.host}. Compare its fingerprint with what the server's administrator gave you.")
-                    Fingerprint(question.key.algorithm, question.key.fingerprint)
-                }
-            },
-            confirmButton = { TextButton({ manager.trustHostKey(session, question) }) { Text("Trust and connect") } },
-            dismissButton = { TextButton({ session.answerHostKey(false) }) { Text("Cancel") } },
-        )
-
-        is Question.ChangedHostKey -> AlertDialog(
-            onDismissRequest = {},
-            title = { Text("The server's key has changed") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Someone may be intercepting the connection to ${question.key.host}. The server may also have been reinstalled. " +
-                            "Nothing was sent, and Shellock will not connect.",
-                    )
-                    Text("Expected", style = MaterialTheme.typography.labelMedium)
-                    Fingerprint(question.known.algorithm, question.known.fingerprint)
-                    Text("Presented", style = MaterialTheme.typography.labelMedium)
-                    Fingerprint(question.key.algorithm, question.key.fingerprint)
-                    Text("If you have checked that the new key is right, forget the old one under Settings, Known hosts.")
-                }
-            },
-            confirmButton = { TextButton({ session.answerHostKey(false) }) { Text("Disconnect") } },
-        )
-
-        is Question.Prompt -> PromptDialog(session, question)
-    }
-}
-
-@Composable
-private fun Fingerprint(algorithm: String, fingerprint: String) = SelectionContainer {
-    Text(
-        keyTypeName(algorithm, null) + "\n" + fingerprint,
-        fontFamily = FontFamily.Monospace,
-        style = MaterialTheme.typography.bodySmall,
-    )
-}
-
-@Composable
-private fun PromptDialog(session: TerminalSession, prompt: Question.Prompt) {
-    SecureWindow()
-    val answers = remember(prompt) { mutableStateListOf(*Array(prompt.fields.size) { "" }) }
-    AlertDialog(
-        onDismissRequest = {},
-        title = { Text(prompt.title.ifBlank { "Log in to ${session.title}" }) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
-                if (prompt.instructions.isNotBlank()) Text(prompt.instructions)
-                prompt.fields.forEachIndexed { index, field ->
-                    if (field.echo) {
-                        CodeField(answers[index], { answers[index] = it }, field.label)
-                    } else {
-                        PasswordField(answers[index], { answers[index] = it }, field.label)
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton({ session.answerPrompt(answers.toList()) }) { Text("Continue") } },
-        dismissButton = { TextButton({ session.answerPrompt(null) }) { Text("Cancel") } },
-    )
 }

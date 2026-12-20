@@ -7,8 +7,8 @@ use mosh_client::{
 use tokio::sync::{mpsc, watch};
 
 use crate::session::{
-    CloseReason, Command, Ended, Events, Secrets, SessionEvent, TerminalSize, close_requested,
-    ended,
+    CloseReason, Command, ConnectStep, Ended, Events, Secrets, SessionEvent, TerminalSize,
+    close_requested, ended,
 };
 use crate::ssh::{self, Connection, SshConfig};
 use crate::startup::Startup;
@@ -119,7 +119,9 @@ pub(crate) async fn run(
     let connect_events = events.clone();
     let connect = async {
         let connection = ssh::connect(&ssh_config, secrets, &connect_events).await?;
-        connect_events.status("Starting mosh-server…").await;
+        connect_events
+            .status(ConnectStep::Mosh, "Starting mosh-server…")
+            .await;
         let bootstrap = bootstrap(&connection, &config).await;
         connection.disconnect().await;
         bootstrap
@@ -149,7 +151,10 @@ pub(crate) async fn run(
 
     let server = bootstrap.server_addr();
     events
-        .status(format!("Waiting for mosh on UDP port {}…", server.port()))
+        .status(
+            ConnectStep::Mosh,
+            format!("Waiting for mosh on UDP port {}…", server.port()),
+        )
         .await;
     let connected = MoshSession::connect_with_prediction_mode(
         bootstrap,

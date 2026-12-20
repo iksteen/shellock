@@ -4,7 +4,9 @@ mod common;
 
 use common::{Client, SIZE, Sshd, config, key_login, user};
 use shellock_core::keys::{KeySpec, generate_key};
-use shellock_core::session::{CloseReason, Credentials, Session, SessionEvent, TerminalSize};
+use shellock_core::session::{
+    CloseReason, Credentials, PromptKind, Session, SessionEvent, TerminalSize,
+};
 
 #[test]
 fn logs_in_with_every_key_type() {
@@ -164,14 +166,31 @@ fn reports_connection_problems() {
         vec![],
     ));
     client.accept_host_key();
-    assert_eq!(client.expect_closed().0, CloseReason::AuthenticationFailed);
+    // This server only takes keys, so one can be chosen on the spot.
+    let only_a_key = PromptKind::Login {
+        password: false,
+        key: true,
+    };
     let key = generate_key(KeySpec::Ed25519, String::new()).unwrap();
-    let wrong = Session::connect_ssh(server.config(), key_login(&key.private_key), SIZE, vec![]);
-    let mut client = Client::new(wrong);
-    client.accept_host_key();
+    for _ in 0..3 {
+        assert!(matches!(client.next(), SessionEvent::Prompt { kind, .. } if kind == only_a_key));
+        client.session.answer_key(key.private_key.clone());
+    }
     let (reason, detail) = client.expect_closed();
     assert_eq!(reason, CloseReason::AuthenticationFailed);
     assert_eq!(detail, "the server did not accept the key");
+    let wrong = Session::connect_ssh(server.config(), key_login(&key.private_key), SIZE, vec![]);
+    let mut client = Client::new(wrong);
+    client.accept_host_key();
+    assert!(matches!(
+        client.next(),
+        SessionEvent::Prompt {
+            problem: Some(_),
+            ..
+        }
+    ));
+    client.session.answer_prompt(None);
+    assert_eq!(client.expect_closed().0, CloseReason::AuthenticationFailed);
 }
 
 #[test]

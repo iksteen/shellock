@@ -208,6 +208,59 @@ fn stock_1_4_0_session_works_over_ipv6_and_ignores_unknown_sequences() {
     assert!(server.terminate(), "stock server fixture did not clean up");
 }
 
+/// The clipboard requests in the output until the screen shows `marker`.
+async fn copied_until(session: &mut Session, screen: &mut vt100::Parser, marker: &str) -> usize {
+    let mut output = Vec::new();
+    while !screen.screen().contents().contains(marker) {
+        let chunk = tokio::time::timeout(Duration::from_secs(5), session.next_output())
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {marker:?}"))
+            .unwrap();
+        screen.process(&chunk);
+        output.extend(chunk);
+    }
+    let request = b"\x1b]52;c;aGVsbG8=\x07";
+    output.windows(request.len()).filter(|bytes| *bytes == request).count()
+}
+
+#[test]
+#[ignore = "requires a locally installed stock mosh-server 1.4.0"]
+fn stock_1_4_0_copies_to_the_clipboard_once() {
+    assert_stock_1_4_0("mosh-server");
+    let (bootstrap, mut server) = start_stock_server("60230:60239");
+
+    stock_runtime().block_on(async {
+        let (mut session, task) = Session::connect(bootstrap, 80, 24).await.unwrap();
+        let mut task = tokio::spawn(task.run());
+        let mut screen = vt100::Parser::new(24, 80, 0);
+        wait_for_public_screen(&mut session, &mut screen, "MOSH_SESSION> ").await;
+        let copy = "printf '\\033]52;c;aGVsbG8=\\007'; echo COP''IED\n";
+        session.send_input(copy.as_bytes().to_vec()).await.unwrap();
+        assert_eq!(copied_until(&mut session, &mut screen, "COPIED").await, 1);
+
+        // Repainting everything, or coming back, does not copy again.
+        session.resize(100, 30).await.unwrap();
+        screen = vt100::Parser::new(30, 100, 0);
+        session.send_input(b"stty size\n".to_vec()).await.unwrap();
+        assert_eq!(copied_until(&mut session, &mut screen, "30 100").await, 0);
+        let snapshot = session.suspend().await.unwrap().unwrap();
+        session.cancel();
+        task.await.unwrap().unwrap();
+        let (next, next_task) = Session::restore(&snapshot, PredictionMode::Adaptive)
+            .await
+            .unwrap();
+        session = next;
+        task = tokio::spawn(next_task.run());
+        screen = vt100::Parser::new(30, 100, 0);
+        session.send_input(b"echo BA''CK\n".to_vec()).await.unwrap();
+        assert_eq!(copied_until(&mut session, &mut screen, "BACK").await, 0);
+
+        session.cancel();
+        task.await.unwrap().unwrap();
+    });
+    assert!(server.terminate(), "stock server fixture did not clean up");
+}
+
 #[test]
 fn damaged_snapshots_are_rejected() {
     stock_runtime().block_on(async {

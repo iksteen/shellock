@@ -142,7 +142,7 @@ class Vault(
         val stored = dao.get(name) ?: return createDataKey(name)
         val iv = stored.sealed.copyOf(GCM_IV_BYTES)
         val locked = withContext(io) { deviceKeys.decryptor(name, iv) }
-        val cipher = authenticator.authenticate("Unlock shellock", locked)
+        val cipher = authenticator.authenticate("Unlock Shellock", locked)
         return withContext(io) {
             finish { cipher.doFinal(stored.sealed, GCM_IV_BYTES, stored.sealed.size - GCM_IV_BYTES) }
         }

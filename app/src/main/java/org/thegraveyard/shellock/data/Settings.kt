@@ -25,6 +25,8 @@ data class Settings(
     val backgroundPolicy: BackgroundPolicy = BackgroundPolicy.ASK,
     val fontSize: Int = 12,
     val keepScreenOn: Boolean = false,
+    /** Whether programs on a server may set the clipboard. They can never read it. */
+    val remoteCopy: Boolean = false,
     val keyBar: List<BarKey> = DefaultKeyBar,
 ) {
     fun withFontStep(larger: Boolean) = copy(fontSize = (fontSize + if (larger) 1 else -1).coerceIn(FontSizes))
@@ -50,6 +52,7 @@ class SettingsStore(private val context: Context, scope: CoroutineScope) {
                 ?: default.backgroundPolicy,
             fontSize = stored[FONT_SIZE] ?: default.fontSize,
             keepScreenOn = stored[KEEP_SCREEN_ON] ?: default.keepScreenOn,
+            remoteCopy = stored[REMOTE_COPY] ?: default.remoteCopy,
             keyBar = stored[KEY_BAR]?.let(::decodeKeyBar) ?: default.keyBar,
         )
     }
@@ -62,6 +65,7 @@ class SettingsStore(private val context: Context, scope: CoroutineScope) {
             stored[BACKGROUND_POLICY] = new.backgroundPolicy.name
             stored[FONT_SIZE] = new.fontSize
             stored[KEEP_SCREEN_ON] = new.keepScreenOn
+            stored[REMOTE_COPY] = new.remoteCopy
             // Not stored while unchanged, so that a better default reaches everyone else.
             if (new.keyBar == DefaultKeyBar) {
                 stored.remove(KEY_BAR)
@@ -76,6 +80,7 @@ class SettingsStore(private val context: Context, scope: CoroutineScope) {
         val BACKGROUND_POLICY = stringPreferencesKey("background_policy")
         val FONT_SIZE = intPreferencesKey("font_size")
         val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
+        val REMOTE_COPY = booleanPreferencesKey("remote_copy")
         val KEY_BAR = stringPreferencesKey("key_bar")
     }
 }

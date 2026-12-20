@@ -30,6 +30,11 @@ impl TerminalPainter {
     }
 }
 
+/// Passes on what a remote program asked to copy. Only of base64 characters, see `vt100`.
+pub(crate) fn copy_request(data: &[u8]) -> Vec<u8> {
+    [b"\x1b]52;c;", data, b"\x07"].concat()
+}
+
 fn bounded(output: Vec<u8>) -> Result<Vec<u8>, PaintError> {
     if output.len() > MAX_OUTPUT_CHUNK_BYTES {
         return Err(PaintError::OutputTooLarge);

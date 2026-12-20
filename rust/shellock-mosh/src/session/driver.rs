@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::UdpSocket;
@@ -33,7 +34,7 @@ use crate::synchronization::{
     AcknowledgementDisposition, RemoteStateDisposition, SynchronizationError, SynchronizationState,
 };
 use crate::terminal::{
-    PaintError, TerminalDifference, TerminalError, TerminalPainter, TerminalState,
+    PaintError, TerminalDifference, TerminalError, TerminalPainter, TerminalState, copy_request,
 };
 use crate::timing::{DatagramTiming, SchedulerPoll, SendScheduler, TimingError, WakePlan};
 
@@ -178,6 +179,7 @@ pub(crate) struct SessionDriver {
     terminal_states: BTreeMap<u64, TerminalState>,
     prediction: LocalPrediction,
     painted_state: Option<TerminalState>,
+    copied: Option<Arc<[u8]>>,
     pub(super) output_requested: bool,
     force_full_repaint: bool,
     pub(super) started_at: Instant,
@@ -295,6 +297,7 @@ impl SessionDriver {
                 terminal_states: parts.terminal_states.clone(),
                 prediction: LocalPrediction::new(prediction_mode),
                 painted_state: None,
+                copied: None,
                 output_requested: false,
                 force_full_repaint: false,
                 started_at: Instant::now(),
@@ -1093,8 +1096,9 @@ impl SessionDriver {
 
     fn emit_output(&mut self, permit: OwnedPermit<Vec<u8>>) -> Result<(), DriverError> {
         let authoritative = self.latest_terminal_state()?;
+        let clipboard = authoritative.clipboard().cloned();
         let current = self.prediction.display(authoritative);
-        let output = if self.force_full_repaint {
+        let mut output = if self.force_full_repaint {
             TerminalPainter::full(current)?
         } else if let Some(previous) = &self.painted_state {
             TerminalPainter::incremental(previous, current)?
@@ -1102,6 +1106,13 @@ impl SessionDriver {
             TerminalPainter::full(current)?
         };
         let painted = current.clone();
+        // Not a part of painting the screen, which also happens again for the same state.
+        if clipboard != self.copied {
+            if let Some(data) = &clipboard {
+                output.extend(copy_request(data));
+            }
+            self.copied = clipboard;
+        }
         permit.send(output);
         self.painted_state = Some(painted);
         self.output_requested = false;

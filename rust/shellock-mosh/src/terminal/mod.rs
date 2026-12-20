@@ -6,7 +6,7 @@ use prost::Message;
 use crate::limits::{MAX_STATE_DIFFERENCE_BYTES, MAX_TERMINAL_OPERATIONS_PER_DIFFERENCE};
 
 #[allow(unused_imports)]
-pub(crate) use paint::{PaintError, TerminalPainter};
+pub(crate) use paint::{PaintError, TerminalPainter, copy_request};
 pub(crate) use state::{TerminalState, is_valid_size};
 
 #[derive(Clone, Debug, Eq, PartialEq)]

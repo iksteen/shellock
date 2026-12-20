@@ -1060,7 +1060,11 @@ internal class TerminalEmulatorImpl(
         val payload = textDecoder.accept(kind, command, data, initial, final) ?: return 1
         return when (kind) {
             TerminalTextDecoder.PROPERTY -> setTermProp(command, TerminalProperty.StringValue(payload))
-            TerminalTextDecoder.CLIPBOARD -> if (payload.isEmpty()) 1 else onOscSequence(52, "c;$payload", 0, 0)
+            TerminalTextDecoder.CLIPBOARD -> {
+                // Already decoded, and only for setting: not to be parsed as a request once more.
+                if (payload.isNotEmpty()) postCallback { onClipboardCopy?.invoke(payload) }
+                1
+            }
             else -> onOscSequence(command, payload, cursorRow, cursorCol)
         }
     }

@@ -40,6 +40,9 @@ working in a real Unix shell from a touch keyboard, without being careless with 
   (Esc, Tab, Ctrl, Alt, `~`, arrows, PgUp/PgDn, Home/End) and a button for the session manager.
 - The row is fully customizable. **Long-press** a key for more symbols, like accented letters on
   the Android keyboard.
+- **Copying from a server**: programs such as slosh and `tmux` can put text on your clipboard if you
+  allow it in the settings. It is off by default, works only for the terminal on screen, and never
+  lets a server read your clipboard. Mosh passes on up to 12 kB at a time.
 - The **volume keys** change the text size, for all terminals and for good.
 - **Symbols that Android lacks**, such as `⏵`, Powerline separators and legacy computing shapes, come
   from a small built-in font.
@@ -60,9 +63,11 @@ working in a real Unix shell from a touch keyboard, without being careless with 
   Shellock marks these sessions clearly.
 - **Removing your device's screen lock destroys the Keystore keys**, and the stored secrets with
   them. Keep a copy of keys you cannot replace.
-- Mosh only synchronizes the visible screen, so scrollback is limited. Use `tmux` or `screen` on
-  the server if you need history. Opening the keyboard makes the window smaller, and
-  `mosh-server` then drops the bottom rows, with any client.
+- Mosh only synchronizes the visible screen, so scrollback is limited. Use
+  [slosh](https://slosh.foo/), `tmux` or `screen` on the server if you need history. Opening the
+  keyboard makes the window smaller, and `mosh-server` then drops the bottom rows, with any client.
+- Copying from `tmux` over mosh needs a line in `~/.tmux.conf`, because `mosh-server` ignores what
+  `tmux` sends by itself: `set -as terminal-overrides ',*:Ms=\E]52;c%p1%.0s;%p2%s\007'`
 - **On Android 17 and newer**, connecting to a device on your local network needs the "Nearby
   devices" permission. Shellock asks for it only when you connect to such a host.
 - If Android kills Shellock while it is on screen, its mosh sessions are lost. Saving their state

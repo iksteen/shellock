@@ -8,3 +8,4 @@
 - Rebinds by itself after 10 s without contact, and treats `ConnectionAborted` as recoverable.
 - Terminal sequences that the screen does not model no longer end the session; they are ignored
   (upstream rejects, among others, invalid OSC 52 and long combining sequences).
+- Passes requests to set the clipboard (OSC 52) on, once each, unless mosh-server cut them off.

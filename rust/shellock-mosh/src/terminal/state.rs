@@ -1,4 +1,5 @@
 use core::fmt;
+use std::sync::Arc;
 
 use super::{TerminalDifference, TerminalError, TerminalOperation};
 use crate::limits::{MAX_TERMINAL_COLUMNS, MAX_TERMINAL_ROWS, MAX_TERMINAL_VISIBLE_CELLS};
@@ -7,6 +8,25 @@ use crate::limits::{MAX_TERMINAL_COLUMNS, MAX_TERMINAL_ROWS, MAX_TERMINAL_VISIBL
 pub(crate) struct TerminalState {
     screen: vt100::Screen,
     echo_acknowledgement: Option<u64>,
+    /// What a remote program last asked to copy, in base64. Not part of a snapshot: what was
+    /// copied before that must not be copied once more.
+    #[serde(skip)]
+    clipboard: Option<Arc<[u8]>>,
+}
+
+/// Where stock mosh-server cuts a request off, without its `52;c;`.
+const MAX_CLIPBOARD_BYTES: usize = 16 * 1024 - 5;
+
+#[derive(Default)]
+struct Copied(Option<Arc<[u8]>>);
+
+impl vt100::Callbacks for Copied {
+    fn copy_to_clipboard(&mut self, _: &mut vt100::Screen, _selection: &[u8], data: &[u8]) {
+        // Half of a text is worse than none, as nobody would notice.
+        if data.len() < MAX_CLIPBOARD_BYTES {
+            self.0 = Some(data.into());
+        }
+    }
 }
 
 impl fmt::Debug for TerminalState {
@@ -18,6 +38,7 @@ impl fmt::Debug for TerminalState {
             .field("columns", &columns)
             .field("echo_acknowledgement", &self.echo_acknowledgement)
             .field("contents", &"[REDACTED]")
+            .field("clipboard", &self.clipboard.as_ref().map(|data| data.len()))
             .finish()
     }
 }
@@ -28,6 +49,7 @@ impl TerminalState {
         Ok(Self {
             screen: vt100::Parser::new(rows, columns, 0).screen().clone(),
             echo_acknowledgement: None,
+            clipboard: None,
         })
     }
 
@@ -58,6 +80,10 @@ impl TerminalState {
         &self.screen
     }
 
+    pub(crate) const fn clipboard(&self) -> Option<&Arc<[u8]>> {
+        self.clipboard.as_ref()
+    }
+
     pub(crate) const fn echo_acknowledgement(&self) -> Option<u64> {
         self.echo_acknowledgement
     }
@@ -82,13 +108,16 @@ impl TerminalState {
     fn apply_host_bytes(&mut self, bytes: &[u8]) -> Result<(), TerminalError> {
         validate_host_bytes(bytes)?;
         let (rows, columns) = self.screen.size();
-        // Sequences the screen does not model (such as OSC 52 clipboard access) and
+        // Sequences the screen does not model and
         // combining characters beyond a cell's capacity are dropped. They come from
         // remote programs, so they must not be able to end the Session.
-        let mut parser = vt100::Parser::new(rows, columns, 0);
+        let mut parser = vt100::Parser::new_with_callbacks(rows, columns, 0, Copied::default());
         *parser.screen_mut() = self.screen.clone();
         parser.process(bytes);
         self.screen = parser.screen().clone();
+        if let Some(copied) = &parser.callbacks().0 {
+            self.clipboard = Some(Arc::clone(copied));
+        }
         Ok(())
     }
 }
@@ -491,6 +520,30 @@ mod tests {
             )]))
             .unwrap();
         assert_eq!(state.screen.contents(), "AB");
+    }
+
+    #[test]
+    fn keeps_what_was_copied_last_apart_from_the_screen() {
+        let state = TerminalState::new(80, 24).unwrap();
+        assert!(state.clipboard().is_none());
+        let copied = state
+            .apply(&difference(vec![host_bytes(
+                b"A\x1b]52;c;Zmlyc3Q=\x07\x1b]52;c;c2Vjb25k\x07B",
+            )]))
+            .unwrap();
+        assert_eq!(copied.clipboard().unwrap()[..], b"c2Vjb25k"[..]);
+        assert_eq!(copied.screen.contents(), "AB");
+        // Neither other output, nor questions, nor invalid or truncated requests change it.
+        let truncated = format!("\x1b]52;c;{}\x07", "A".repeat(MAX_CLIPBOARD_BYTES));
+        for bytes in [
+            b"C".as_slice(),
+            b"\x1b]52;c;?\x07",
+            b"\x1b]52;c;%%%\x07",
+            truncated.as_bytes(),
+        ] {
+            let next = copied.apply(&difference(vec![host_bytes(bytes)])).unwrap();
+            assert_eq!(next.clipboard(), copied.clipboard());
+        }
     }
 
     #[test]

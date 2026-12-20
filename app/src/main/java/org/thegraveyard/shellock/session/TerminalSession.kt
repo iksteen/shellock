@@ -37,11 +37,15 @@ class TerminalSession(
     /** A mosh session left by an earlier process, of which only the snapshot exists. */
     var detached by mutableStateOf(false)
 
+    /** What to do with text that the remote application wants to copy. Set while the terminal may copy. */
+    var onCopy: ((String) -> Unit)? = null
+
     val emulator: TerminalEmulator = TerminalEmulatorFactory.create(
         defaultForeground = TerminalForeground,
         defaultBackground = TerminalBackground,
         onKeyboardInput = { core?.write(it) },
         onResize = { core?.resize(TerminalSize(it.columns.toUInt(), it.rows.toUInt())) },
+        onClipboardCopy = { onCopy?.invoke(it) },
         autoDetectUrls = true,
     ).apply { setDefaultColors(TerminalForeground.toArgb(), TerminalBackground.toArgb()) }
 

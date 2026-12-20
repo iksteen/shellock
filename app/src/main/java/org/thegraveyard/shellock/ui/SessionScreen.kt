@@ -1,11 +1,14 @@
 package org.thegraveyard.shellock.ui
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.fonts.Font
 import android.graphics.fonts.FontFamily as SystemFontFamily
+import android.os.Build
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
@@ -66,6 +69,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.delay
@@ -144,6 +148,7 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
     var link by remember { mutableStateOf<String?>(null) }
 
     KeepScreenOn(settings.keepScreenOn && !session.isClosed)
+    RemoteCopy(session, settings.remoteCopy)
     LaunchedEffect(session.detached) { if (session.detached) container.sessions.reattach(session) }
 
     // A sheet or dialog borrows the keyboard, which returns when that closes.
@@ -236,7 +241,8 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
         SnackbarHost(LocalMessages.current, Modifier.align(Alignment.BottomCenter).safeDrawingPadding())
     }
 
-    if (sheet) SessionSheet(session, navigation, ::paste) { sheet = false }
+    // Leaving is not a reason for the keyboard to return, where it would cover the next screen.
+    if (sheet) SessionSheet(session, navigation, ::paste, onLeave = { keyboardWanted = false }) { sheet = false }
     link?.let { target ->
         // The text of a link can say something else than where it leads.
         AlertDialog(
@@ -254,6 +260,7 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
     }
     if (leaving) {
         fun keepRunning() {
+            keyboardWanted = false
             leaving = false
             navigation.popBackStack()
         }
@@ -295,6 +302,27 @@ internal fun webLink(target: String): String? {
         scheme == "http" || scheme == "https" -> target
         scheme.isEmpty() && ':' !in target.substringBefore('/') -> "https://$target"
         else -> null
+    }
+}
+
+/** Only for the session on screen: others must not change the clipboard behind the user's back. */
+@Composable
+private fun RemoteCopy(session: TerminalSession, allowed: Boolean) {
+    val context = LocalContext.current
+    LifecycleResumeEffect(session, allowed) {
+        if (allowed) {
+            session.onCopy = { text ->
+                val copied = runCatching {
+                    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Terminal", text))
+                }
+                // Newer versions of Android show what was copied.
+                when {
+                    copied.isFailure -> Toast.makeText(context, "Too much text to copy", Toast.LENGTH_SHORT).show()
+                    Build.VERSION.SDK_INT < 33 -> Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        onPauseOrDispose { session.onCopy = null }
     }
 }
 
@@ -361,7 +389,7 @@ private fun StatusStrip(session: TerminalSession) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SessionSheet(session: TerminalSession, navigation: NavHostController, onPaste: () -> Unit, onDismiss: () -> Unit) {
+private fun SessionSheet(session: TerminalSession, navigation: NavHostController, onPaste: () -> Unit, onLeave: () -> Unit, onDismiss: () -> Unit) {
     val container = LocalContainer.current
     val sessions by container.sessions.sessions.collectAsStateWithLifecycle()
     val snippets by remember { container.database.snippets().all() }.collectAsStateWithLifecycle(emptyList())
@@ -401,6 +429,7 @@ private fun SessionSheet(session: TerminalSession, navigation: NavHostController
                 }
             }
             action("New connection") {
+                onLeave()
                 onDismiss()
                 navigation.popBackStack(Home, false)
             }

@@ -15,6 +15,7 @@
   - `TerminalMouseTest.kt` (new).
 - `TerminalEmulator.kt`: `pasteText` removes control characters, which could end a bracketed paste early, and turns
   line ends into carriage returns. `PasteTest.kt` (new).
+- `TerminalEmulator.kt`: text from a clipboard request (OSC 52) is not decoded twice. `ClipboardCopyTest.kt` (new).
 - `libvterm/src/pen.c`: new default colours also apply to the current and the saved pen. Without this, leaving a
   full-screen program (`?1049l`) brought back libvterm's black background. `DefaultColorsTest.kt` (new).
 - `TerminalTextPaint.kt`, `PackedCells.kt`, `Terminal.kt`: `symbolTypeface` parameter, for symbols that Android's fonts

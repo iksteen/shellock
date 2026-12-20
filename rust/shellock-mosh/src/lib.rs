@@ -50,7 +50,6 @@ mod screen;
 mod term;
 
 pub(crate) use attrs::Color;
-#[cfg(test)]
 pub(crate) use callbacks::Callbacks;
 pub(crate) use cell::Cell;
 pub(crate) use parser::Parser;

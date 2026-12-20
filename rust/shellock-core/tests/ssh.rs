@@ -133,8 +133,8 @@ fn large_transfers_in_both_directions_do_not_stall() {
     client.accept_host_key();
     client.expect_connected();
     client.wait_for("READY> ");
-    // Everything typed comes straight back, far more than any window or buffer.
-    client.type_line("stty raw -echo; echo GO; head -c 4000000 | wc -c; stty sane; echo DO''NE");
+    // Far more than any window or buffer, once the terminal no longer works by line.
+    client.type_line("stty raw -echo; echo G''O; head -c 4000000 | wc -c; stty sane; echo DO''NE");
     client.wait_for("GO");
     for _ in 0..400 {
         client.session.write(vec![b'x'; 10_000]);

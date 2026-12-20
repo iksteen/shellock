@@ -4,9 +4,8 @@
 cd "$(dirname "$0")" || exit 1
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
-cargo test --workspace --no-run --message-format=json 2>"$logs/build" |
-    grep -o '"executable":"[^"]*"' | cut -d'"' -f4 | grep -v '/uniffi' >"$logs/programs"
-[ -s "$logs/programs" ] || { cat "$logs/build"; exit 1; }
+cargo test --workspace --no-run --message-format=json >"$logs/messages" 2>"$logs/build" || { cargo test --workspace --no-run; exit 1; }
+grep -o '"executable":"[^"]*"' "$logs/messages" | cut -d'"' -f4 | grep -v '/uniffi' >"$logs/programs"
 run() {
     name=$1 directory=$2
     log=$logs/$(echo "$name" | tr -c 'a-z0-9_\n' '-').log

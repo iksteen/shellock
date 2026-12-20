@@ -130,6 +130,8 @@ pub enum SessionEvent {
         problem: Option<String>,
         fields: Vec<PromptField>,
     },
+    /// The server accepted the last way to log in, but wants another one in addition.
+    LoginStepAccepted,
     /// `Session::install_key` only: the key is in place, and may have been before.
     KeyInstalled {
         already: bool,

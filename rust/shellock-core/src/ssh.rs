@@ -24,6 +24,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const KEEPALIVE: Duration = Duration::from_secs(30);
 /// Passwords or one-time codes the user may try per connection.
 const INTERACTIVE_ATTEMPTS: u32 = 3;
+/// What a server may send before it confirms that there is a shell.
+const MAX_EARLY_OUTPUT: usize = 1 << 20;
 
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct SshConfig {
@@ -525,7 +527,7 @@ async fn authenticate(
             if is_new && problem.take().is_some() {
                 status("The server does not know this key yet".to_owned()).await;
             }
-            halfway |= is_partial(&result);
+            note_step(&result, &mut halfway, events).await;
             progress.update(result);
         } else if by_password && let Some(password) = password.take() {
             status("Sending the password…".to_owned()).await;
@@ -535,7 +537,7 @@ async fn authenticate(
                 .await
                 .map_err(fail)?;
             problem = explain(&result, "The server did not accept the password");
-            halfway |= is_partial(&result);
+            note_step(&result, &mut halfway, events).await;
             progress.update(result);
         } else if login_attempts < INTERACTIVE_ATTEMPTS
             && (by_password || choose_first || by_key && !by_questions)
@@ -569,7 +571,7 @@ async fn authenticate(
             .map_err(fail)?
             .ok_or_else(cancelled)?;
             problem = explain(&result, "The server did not accept that answer");
-            halfway |= is_partial(&result);
+            note_step(&result, &mut halfway, events).await;
             progress.update(result);
         } else {
             let detail = if key_tried && progress.remaining == [MethodKind::PublicKey] {
@@ -599,11 +601,26 @@ fn is_partial(result: &AuthResult) -> bool {
     )
 }
 
+async fn note_step(result: &AuthResult, halfway: &mut bool, events: &Events) {
+    if is_partial(result) {
+        *halfway = true;
+        events.send(SessionEvent::LoginStepAccepted).await;
+    }
+}
+
 /// Whether a question asks for the account's password, and not for a new or one-time one.
-fn asks_password(label: &str) -> bool {
+fn asks_password(prompt: &str) -> bool {
+    let label = prompt.trim().to_lowercase();
     // OpenSSH puts "(user@host)" in front of it.
-    let label = label.rsplit(')').next().unwrap_or(label);
-    label.trim().eq_ignore_ascii_case("password")
+    let label = match label
+        .strip_prefix('(')
+        .and_then(|rest| rest.split_once(')'))
+    {
+        Some((account, rest)) if account.contains('@') => rest,
+        _ => &label,
+    };
+    let label = label.trim().trim_end_matches(':').trim_end();
+    label == "password" || label.ends_with("'s password") || label.starts_with("password for ")
 }
 
 /// The message for an attempt that brought the login no further.
@@ -645,7 +662,7 @@ async fn keyboard_interactive(
             Vec::new()
         } else if let [only] = prompts.as_slice()
             && !only.echo
-            && only.prompt.to_lowercase().contains("password")
+            && asks_password(&only.prompt)
             && let Some(password) = saved_password.take()
         {
             vec![password.to_string()]
@@ -715,12 +732,34 @@ async fn shell(
         channel.request_shell(true).await?;
         Ok::<_, russh::Error>(channel)
     };
-    let channel = match opened.await {
+    let mut channel = match opened.await {
         Ok(channel) => channel,
         Err(error) => return connection.lost(error.to_string()),
     };
+    // Output may come before the answer.
+    let mut early: Vec<u8> = Vec::new();
+    loop {
+        match channel.wait().await {
+            Some(ChannelMsg::Success) => break,
+            Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                early.extend_from_slice(&data);
+                if early.len() > MAX_EARLY_OUTPUT {
+                    return ended(CloseReason::Protocol, "the server did not start a shell");
+                }
+            }
+            Some(ChannelMsg::Failure | ChannelMsg::Close) => {
+                return ended(CloseReason::Protocol, "the server refused to start a shell");
+            }
+            Some(_) => {}
+            None => return connection.lost("connection lost"),
+        }
+    }
     let (mut reader, writer) = channel.split();
     events.send(SessionEvent::Connected).await;
+    let had_output = !early.is_empty();
+    if had_output {
+        events.output(early).await;
+    }
 
     let (output_seen, mut outputs) = mpsc::channel::<()>(1);
     let read = async {
@@ -732,9 +771,6 @@ async fn shell(
                     let _ = output_seen.try_send(());
                 }
                 ChannelMsg::ExitStatus { exit_status } => exit = Some(exit_status),
-                ChannelMsg::Failure => {
-                    return ended(CloseReason::Protocol, "the server refused to start a shell");
-                }
                 ChannelMsg::Close => {
                     let detail = match exit {
                         None | Some(0) => String::new(),
@@ -753,6 +789,9 @@ async fn shell(
     // Separate from reading, because writing waits for the server's window.
     let write = async {
         let mut startup = Startup::new(snippets);
+        if had_output {
+            startup.note_output();
+        }
         loop {
             let result = tokio::select! {
                 Some(command) = commands.recv() => match command {
@@ -782,5 +821,36 @@ async fn shell(
     tokio::select! {
         result = &mut read => result,
         () = write => read.await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::asks_password;
+
+    #[test]
+    fn tells_the_account_password_from_other_questions() {
+        for prompt in [
+            "Password: ",
+            "password",
+            "(me@host) Password: ",
+            "me@host's password: ",
+            "Password for me@host:",
+        ] {
+            assert!(asks_password(prompt), "{prompt}");
+        }
+        for prompt in [
+            "One-time password: ",
+            "Password (one-time): ",
+            "(me@host) One-time password: ",
+            "New password: ",
+            "Retype new password: ",
+            "(current) UNIX password: ",
+            "(current) Password: ",
+            "Password and code: ",
+            "Code: ",
+        ] {
+            assert!(!asks_password(prompt), "{prompt}");
+        }
     }
 }

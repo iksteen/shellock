@@ -64,9 +64,23 @@ val Protocol.steps
     }
 
 /** What the user entered while connecting and wants to keep, once it turns out to work. */
-class Learned(val username: String? = null, val password: ByteArray? = null, val keyId: Long? = null) {
+class Learned private constructor(
+    val username: String?,
+    private val accepted: Choice,
+    private val latest: Choice,
+) {
+    private class Choice(val password: ByteArray? = null, val keyId: Long? = null)
+
+    constructor(username: String? = null) : this(username, Choice(), Choice())
+
+    val password get() = latest.password ?: accepted.password
+    val keyId get() = latest.keyId ?: accepted.keyId
+
     /** Another way to log in replaces the previous one, which evidently did not work. */
-    fun withLogin(password: ByteArray?, keyId: Long?) = Learned(username, password, keyId)
+    fun withLogin(password: ByteArray?, keyId: Long?) = Learned(username, accepted, Choice(password, keyId))
+
+    /** The previous way did work, and the server wants another one in addition. */
+    fun withStepAccepted() = Learned(username, Choice(password, keyId), Choice())
 
     val isEmpty get() = username == null && password == null && keyId == null
 }
@@ -151,7 +165,11 @@ abstract class ConnectionAttempt(
                     scope.launch { if (this@ConnectionAttempt.core === core) handle(event) }
                 }
             }
-            core.close()
+            // On the main thread, where everything else uses it, and after the last event.
+            scope.launch {
+                if (this@ConnectionAttempt.core === core) this@ConnectionAttempt.core = null
+                core.close()
+            }
         }
     }
 
@@ -174,6 +192,7 @@ abstract class ConnectionAttempt(
                 core = null
                 fail(event.detail.replace(osError, "").replaceFirstChar(Char::uppercase), event.reason)
             }
+            is SessionEvent.LoginStepAccepted -> learned = learned.withStepAccepted()
             is SessionEvent.KeyInstalled, is SessionEvent.Reachable,
             is SessionEvent.VerifyHostKey, is SessionEvent.Output,
             -> {}

@@ -89,6 +89,46 @@ fn never_types_secrets_or_snippets_into_a_manual_login() {
 }
 
 #[test]
+fn waits_for_the_shell_however_slowly_the_login_prompt_arrives() {
+    const GREETING: &[u8] = b"\r\nWelcome to example\r\nhost login: ";
+    let nothing = |stream: &mut TcpStream, milliseconds| {
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_millis(milliseconds)))
+            .unwrap();
+        let mut buffer = [0; 16];
+        let typed = stream.read(&mut buffer);
+        assert!(
+            typed.is_err(),
+            "typed {:?}",
+            String::from_utf8_lossy(&buffer)
+        );
+    };
+    let attempts: Vec<_> = (1..GREETING.len())
+        .map(|split| {
+            start(false, vec!["snippet\r".to_owned()], move |mut stream| {
+                stream.write_all(&GREETING[..split]).unwrap();
+                // Longer than both waits for output to settle.
+                nothing(&mut stream, 3500);
+                stream.write_all(&GREETING[split..]).unwrap();
+                nothing(&mut stream, 500);
+                stream.write_all(b"me\r\nLast login: today\r\n").unwrap();
+                nothing(&mut stream, 500);
+                stream.write_all(b"$ ").unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                    .unwrap();
+                expect(&mut stream, b"snippet\r\n");
+                nothing(&mut stream, 500);
+            })
+        })
+        .collect();
+    for (mut client, server) in attempts {
+        client.expect_connected();
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn does_not_give_the_password_to_a_program_in_the_shell() {
     // This server lets anyone in, so the password is still unused.
     let (mut client, server) = start(true, vec!["ssh inner\r".to_owned()], |mut stream| {

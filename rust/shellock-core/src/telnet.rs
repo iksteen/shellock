@@ -38,6 +38,11 @@ const MAX_SUBNEGOTIATION: usize = 256;
 /// Bytes waiting to be sent before the connection counts as stuck.
 const MAX_QUEUED: usize = 4 << 20;
 const AUTO_LOGIN_WINDOW: Duration = Duration::from_secs(60);
+/// How long after the last sign of a login the snippets wait for a shell prompt.
+const SHELL_WINDOW: Duration = Duration::from_secs(60);
+const LOGIN_PROMPTS: [&str; 4] = ["login:", "username:", "user name:", "password:"];
+/// What a shell prompt ends with, from `sh` and routers to the popular themes.
+const SHELL_PROMPTS: [char; 8] = ['$', '#', '>', '%', '❯', '➜', '»', 'λ'];
 
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct TelnetConfig {
@@ -241,12 +246,15 @@ impl LastLine {
         } else {
             self.0.extend_from_slice(output);
         }
-        let excess = self.0.len().saturating_sub(200);
+        let excess = self.0.len().saturating_sub(1024);
         self.0.drain(..excess);
     }
 
+    /// Without the invisible sequences that shells put around and behind their prompts.
     fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0).trim().to_lowercase()
+        visible(&String::from_utf8_lossy(&self.0))
+            .trim()
+            .to_lowercase()
     }
 
     fn asks_for_name(&self) -> bool {
@@ -260,13 +268,90 @@ impl LastLine {
         self.text().ends_with("password:")
     }
 
+    fn is_login(&self) -> bool {
+        let text = self.text();
+        LOGIN_PROMPTS.iter().any(|prompt| text.contains(prompt))
+    }
+
     /// Whether this can be a shell prompt, as opposed to a login in progress.
     fn may_be_shell_prompt(&self) -> bool {
+        !self.text().is_empty() && !self.is_login()
+    }
+
+    /// Whether this looks like a shell prompt, and not like the first part of something else:
+    /// of a banner, or of a login prompt that is still arriving.
+    fn is_shell_prompt(&self) -> bool {
         let text = self.text();
-        !text.is_empty()
-            && !["login:", "username:", "user name:", "password:"]
-                .iter()
-                .any(|prompt| text.contains(prompt))
+        let mut end = text.chars().rev();
+        let last = end.next();
+        last.is_some_and(|last| SHELL_PROMPTS.contains(&last))
+            // A line of these is a decoration.
+            && end.next() != last
+            && !self.is_login()
+    }
+}
+
+/// The text without escape sequences, including one that is not complete yet.
+fn visible(text: &str) -> String {
+    let mut visible = String::with_capacity(text.len());
+    let mut characters = text.chars();
+    while let Some(character) = characters.next() {
+        if character != '\x1b' {
+            if !character.is_control() {
+                visible.push(character);
+            }
+            continue;
+        }
+        match characters.next() {
+            Some('[') => {
+                characters.find(|end| matches!(end, '@'..='~'));
+            }
+            // A title, which ends with a bell or with ESC \.
+            Some(']') => {
+                if characters.find(|end| matches!(end, '\x07' | '\x1b')) == Some('\x1b') {
+                    characters.next();
+                }
+            }
+            // The choice of a character set takes one more.
+            Some('(' | ')') => {
+                characters.next();
+            }
+            _ => {}
+        }
+    }
+    visible
+}
+
+/// Decides when the snippets can be typed. Telnet does not tell when the login is over, so
+/// only a shell prompt shows that. Typing into a login would be worse than not typing at all.
+struct ShellWatch {
+    reached: bool,
+    until: Instant,
+}
+
+impl ShellWatch {
+    fn new() -> Self {
+        Self {
+            reached: false,
+            until: Instant::now() + SHELL_WINDOW,
+        }
+    }
+
+    /// Call when something arrives or is typed.
+    fn note_line(&mut self, line: &LastLine) {
+        if line.is_login() {
+            self.until = Instant::now() + SHELL_WINDOW;
+        }
+    }
+
+    /// Whether the next snippet belongs at this line. After the first one that can also be the
+    /// prompt of a program that it started.
+    fn is_ready(&self, line: &LastLine) -> bool {
+        if self.reached {
+            line.may_be_shell_prompt()
+        } else {
+            line.is_shell_prompt() && Instant::now() <= self.until
+        }
     }
 }
 
@@ -351,6 +436,7 @@ pub(crate) async fn run(
         let mut protocol = Protocol::new(size);
         let mut startup = Startup::new(snippets);
         let mut line = LastLine::default();
+        let mut shell = ShellWatch::new();
         let mut buffer = vec![0; 16 * 1024];
         loop {
             tokio::select! {
@@ -360,7 +446,13 @@ pub(crate) async fn run(
                     Ok(length) => {
                         let output = protocol.receive(&buffer[..length]);
                         if !output.is_empty() {
+                            let was_ready = shell.is_ready(&line);
                             line.push(&output);
+                            shell.note_line(&line);
+                            if !was_ready {
+                                // Only a quiet prompt counts, however long it took to appear.
+                                startup.restart();
+                            }
                             startup.note_output();
                             events.output(output).await;
                         }
@@ -374,6 +466,7 @@ pub(crate) async fn run(
                         if !protocol.server_echoes() {
                             events.output(local_echo(&data)).await;
                         }
+                        shell.note_line(&line);
                         if data.contains(&b'\r') && line.may_be_shell_prompt() {
                             login.disarm();
                         }
@@ -385,7 +478,8 @@ pub(crate) async fn run(
                     }
                     Command::NetworkChanged | Command::Resume => {}
                 },
-                snippet = startup.next(), if line.may_be_shell_prompt() => {
+                snippet = startup.next(), if shell.is_ready(&line) => {
+                    shell.reached = true;
                     login.disarm();
                     protocol.replies.extend(protocol.encode(&snippet));
                 }
@@ -501,6 +595,55 @@ mod tests {
         line.push(b"\r\nLogin incorrect\r\nhost login: ");
         assert!(login.answer(&line).is_none());
         line.push(b"\r\nLast login: today\r\nme@host$ ");
-        assert!(line.may_be_shell_prompt());
+        assert!(line.is_shell_prompt());
+    }
+
+    #[test]
+    fn recognizes_shell_prompts_and_nothing_else() {
+        let line = |text: &str| {
+            let mut line = LastLine::default();
+            line.push(text.as_bytes());
+            line
+        };
+        for prompt in [
+            "$ ",
+            "me@host:~$ ",
+            "Router>",
+            "host# ",
+            "\x1b[01;32mme@host\x1b[00m:\x1b[01;34m~\x1b[00m$\x1b[m ",
+            "\x1b[?2004h\x1b]0;me@host: ~\x07[me@host ~]$ ",
+            "\x1b]0;me@host\x1b\\% \x1b[K",
+            "~/src ❯ ",
+        ] {
+            assert!(line(prompt).is_shell_prompt(), "{prompt:?}");
+        }
+        for other in [
+            "",
+            "host log",
+            "Debian GNU/Li",
+            "Press RETURN to continue",
+            "##########",
+            "Last login: $",
+            "\x1b]0;me@host$",
+            "\x1b[0",
+        ] {
+            assert!(!line(other).is_shell_prompt(), "{other:?}");
+        }
+        assert!(line("Last login: today").is_login());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn gives_up_on_a_shell_prompt_long_after_the_login() {
+        let mut line = LastLine::default();
+        let mut shell = ShellWatch::new();
+        tokio::time::advance(SHELL_WINDOW * 2).await;
+        line.push(b"login: ");
+        shell.note_line(&line);
+        tokio::time::advance(SHELL_WINDOW / 2).await;
+        line.push(b"me\r\n$ ");
+        assert!(shell.is_ready(&line));
+        // By now it would end up in whatever the user is doing.
+        tokio::time::advance(SHELL_WINDOW).await;
+        assert!(!shell.is_ready(&line));
     }
 }

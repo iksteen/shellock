@@ -36,6 +36,8 @@ working in a real Unix shell from a touch keyboard, without being careless with 
   (Esc, Tab, Ctrl, Alt, `~`, arrows, PgUp/PgDn, Home/End) and a button for the session manager.
 - The row is fully customizable. **Long-press** a key for more symbols, like accented letters on
   the Android keyboard.
+- **Symbols that Android lacks**, such as `⏵`, Powerline separators and legacy computing shapes, come
+  from a small built-in font.
 - **Mouse support** with standard terminal mouse codes: tap to click, drag to press, move and
   release, two fingers to scroll. Physical mice work too.
 

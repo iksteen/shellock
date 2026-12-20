@@ -16,3 +16,5 @@
   line ends into carriage returns. `PasteTest.kt` (new).
 - `libvterm/src/pen.c`: new default colours also apply to the current and the saved pen. Without this, leaving a
   full-screen program (`?1049l`) brought back libvterm's black background. `DefaultColorsTest.kt` (new).
+- `TerminalTextPaint.kt`, `PackedCells.kt`, `Terminal.kt`: `symbolTypeface` parameter, for symbols that Android's fonts
+  lack or have only as emoji. `SymbolTypefaceTest.kt` (new).

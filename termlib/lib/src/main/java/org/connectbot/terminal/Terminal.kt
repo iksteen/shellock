@@ -291,6 +291,7 @@ private const val DOUBLE_UNDERLINE_SPACING = 2f
  * @param terminalEmulator The terminal emulator containing terminal state
  * @param modifier Modifier for the composable
  * @param typeface Typeface for terminal text (default: Typeface.MONOSPACE)
+ * @param symbolTypeface Typeface for symbols such as arrows and Powerline separators, which system fonts often lack
  * @param initialFontSize Initial font size for terminal text (can be changed with pinch-to-zoom)
  * @param minFontSize Minimum font size for pinch-to-zoom
  * @param maxFontSize Maximum font size for pinch-to-zoom
@@ -332,6 +333,7 @@ fun Terminal(
     terminalEmulator: TerminalEmulator,
     modifier: Modifier = Modifier,
     typeface: Typeface = Typeface.MONOSPACE,
+    symbolTypeface: Typeface? = null,
     initialFontSize: TextUnit = 11.sp,
     minFontSize: TextUnit = 6.sp,
     maxFontSize: TextUnit = 30.sp,
@@ -369,6 +371,7 @@ fun Terminal(
         terminalEmulator = terminalEmulator,
         modifier = modifier,
         typeface = typeface,
+        symbolTypeface = symbolTypeface,
         initialFontSize = initialFontSize,
         minFontSize = minFontSize,
         maxFontSize = maxFontSize,
@@ -406,6 +409,7 @@ fun Terminal(
     terminalEmulator: TerminalEmulator,
     modifier: Modifier = Modifier,
     typeface: Typeface = Typeface.MONOSPACE,
+    symbolTypeface: Typeface? = null,
     initialFontSize: TextUnit = 11.sp,
     minFontSize: TextUnit = 6.sp,
     maxFontSize: TextUnit = 30.sp,
@@ -434,6 +438,7 @@ fun Terminal(
         terminalEmulator = terminalEmulator,
         modifier = modifier,
         typeface = typeface,
+        symbolTypeface = symbolTypeface,
         initialFontSize = initialFontSize,
         minFontSize = minFontSize,
         maxFontSize = maxFontSize,
@@ -473,6 +478,7 @@ internal fun TerminalWithAccessibility(
     terminalEmulator: TerminalEmulator,
     modifier: Modifier = Modifier,
     typeface: Typeface = Typeface.MONOSPACE,
+    symbolTypeface: Typeface? = null,
     initialFontSize: TextUnit = 11.sp,
     minFontSize: TextUnit = 6.sp,
     maxFontSize: TextUnit = 30.sp,
@@ -731,8 +737,8 @@ internal fun TerminalWithAccessibility(
             initialFontSize
         }
     }
-    val requestedPaint = remember(typeface, calculatedFontSize, density) {
-        TerminalTextPaint(typeface, with(density) { calculatedFontSize.toPx() })
+    val requestedPaint = remember(typeface, symbolTypeface, calculatedFontSize, density) {
+        TerminalTextPaint(typeface, with(density) { calculatedFontSize.toPx() }, symbolTypeface)
     }
     var retainedPaint by remember(terminalEmulator) { mutableStateOf<TerminalTextPaint?>(null) }
     val terminalInversion = remember { TerminalInversion() }

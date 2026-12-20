@@ -8,6 +8,11 @@ termlib (termlib/lib)
   https://github.com/connectbot/termlib
   Includes libvterm, Copyright (c) 2008 Paul Evans <leonerd@leonerd.org.uk>, MIT License.
 
+Adwaita Mono (app/src/main/res/font/terminal_symbols.ttf, a subset made by tools/symbol-font.py)
+  Copyright the Inter Project Authors, Renzhi Li, Jamie Gravendeel and Florian Müllner.
+  SIL Open Font License 1.1, see licenses/adwaita-mono-OFL.txt.
+  https://gitlab.gnome.org/GNOME/adwaita-fonts
+
 mosh-client-rs (rust/shellock-mosh)
   MIT OR Apache License 2.0.
   https://github.com/wandcs/mosh-client-rs

@@ -145,6 +145,25 @@ internal class PackedCells private constructor(
     private var advances: FloatArray? = null
 
     fun draw(canvas: android.graphics.Canvas, col: Int, x: Float, baseline: Float, paint: android.graphics.Paint, cellWidth: Float) {
+        if (paint is TerminalTextPaint) {
+            val typeface = paint.typeface
+            paint.forCell(text, offsets[col], offsets[col + 1] - offsets[col]) {
+                drawCell(canvas, col, x, baseline, paint, cellWidth, typeface)
+            }
+        } else {
+            drawCell(canvas, col, x, baseline, paint, cellWidth, paint.typeface)
+        }
+    }
+
+    private fun drawCell(
+        canvas: android.graphics.Canvas,
+        col: Int,
+        x: Float,
+        baseline: Float,
+        paint: android.graphics.Paint,
+        cellWidth: Float,
+        rowTypeface: android.graphics.Typeface?,
+    ) {
         val start = offsets[col]
         val count = offsets[col + 1] - start
         // Latin-1 advances belong to the fixed font/size paint. A newly damaged
@@ -152,7 +171,7 @@ internal class PackedCells private constructor(
         val advance = if (paint is TerminalTextPaint && count == 1 && text[start].code < 256) {
             paint.measureCell(text, start, count, flags(col) and 1 != 0)
         } else {
-            rowAdvance(col, paint, start, count)
+            rowAdvance(col, paint, start, count, rowTypeface)
         }
         if (advance <= cellWidth || cellWidth <= 0f) {
             canvas.drawText(text, offsets[col], offsets[col + 1] - offsets[col], x, baseline, paint)
@@ -168,9 +187,16 @@ internal class PackedCells private constructor(
         }
     }
 
-    private fun rowAdvance(col: Int, paint: android.graphics.Paint, start: Int, count: Int): Float {
-        if (measuredTypeface !== paint.typeface || measuredSize != paint.textSize || advances == null) {
-            measuredTypeface = paint.typeface
+    private fun rowAdvance(
+        col: Int,
+        paint: android.graphics.Paint,
+        start: Int,
+        count: Int,
+        // Of the row, not of this cell: a symbol must not discard the other measurements.
+        rowTypeface: android.graphics.Typeface?,
+    ): Float {
+        if (measuredTypeface !== rowTypeface || measuredSize != paint.textSize || advances == null) {
+            measuredTypeface = rowTypeface
             measuredSize = paint.textSize
             advances = FloatArray(size) { Float.NaN }
         }

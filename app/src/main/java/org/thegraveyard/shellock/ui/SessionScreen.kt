@@ -1,6 +1,10 @@
 package org.thegraveyard.shellock.ui
 
 import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Typeface
+import android.graphics.fonts.Font
+import android.graphics.fonts.FontFamily as SystemFontFamily
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -64,6 +68,7 @@ import androidx.navigation.NavHostController
 import kotlinx.coroutines.delay
 import org.connectbot.terminal.MouseMode
 import org.connectbot.terminal.Terminal
+import org.thegraveyard.shellock.R
 import org.thegraveyard.shellock.data.BackgroundPolicy
 import org.thegraveyard.shellock.data.Protocol
 import org.thegraveyard.shellock.keybar.KeyAction
@@ -190,6 +195,7 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
                     session.emulator,
                     Modifier.weight(1f).fillMaxWidth(),
                     initialFontSize = settings.fontSize.sp,
+                    symbolTypeface = symbolTypeface(context),
                     backgroundColor = TerminalBackground,
                     foregroundColor = TerminalForeground,
                     keyboardEnabled = !connecting,
@@ -260,6 +266,14 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
             },
         )
     }
+}
+
+private var symbols: Typeface? = null
+
+/** Has what Android's fonts lack, and leaves every other character to them. */
+private fun symbolTypeface(context: Context) = symbols ?: run {
+    val family = SystemFontFamily.Builder(Font.Builder(context.resources, R.font.terminal_symbols).build()).build()
+    Typeface.CustomFallbackBuilder(family).setSystemFallback("monospace").build().also { symbols = it }
 }
 
 /** The remote side chooses the target, so nothing that could reach into other apps. */

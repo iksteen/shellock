@@ -16,11 +16,15 @@ import androidx.compose.runtime.snapshots.Snapshot
  * Complex-script layouts are allocated lazily on supported Android versions;
  * ordinary scripts retain the per-cell renderer and its measurement cache.
  */
-internal class TerminalTextPaint(typeface: Typeface, size: Float) : TextPaint() {
+internal class TerminalTextPaint(
+    private val textTypeface: Typeface,
+    size: Float,
+    private val symbolTypeface: Typeface? = null,
+) : TextPaint() {
     val glyphDisplayLists by lazy(LazyThreadSafetyMode.NONE) { GlyphDisplayLists() }
     private val glyphAdvances = FloatArray(512) { Float.NaN }
     val boxDrawing = TerminalBoxDrawing()
-    val usesSystemMonospace = typeface === Typeface.MONOSPACE
+    val usesSystemMonospace = textTypeface === Typeface.MONOSPACE
     private var ascii: TerminalAsciiGlyphs? = null
 
     @androidx.annotation.RequiresApi(31)
@@ -77,9 +81,26 @@ internal class TerminalTextPaint(typeface: Typeface, size: Float) : TextPaint() 
     fun resolvedRtl(state: TerminalScreenState, row: Int, col: Int, cellWidth: Float): Boolean = layout(state, row, cellWidth)?.resolvedRtl(col) == true
 
     init {
-        this.typeface = typeface
+        typeface = textTypeface
         textSize = size
         isAntiAlias = true
+    }
+
+    /**
+     * Runs [block] with the symbol typeface if this cell holds a symbol. An explicit request
+     * for emoji, which is a second character, is left to the system.
+     */
+    inline fun <T> forCell(text: CharArray, start: Int, count: Int, block: () -> T): T {
+        val symbols = symbolTypeface
+        if (symbols == null || count > 2 || text[start].code < 0x2190) return block()
+        val codePoint = Character.codePointAt(text, start, start + count)
+        if (Character.charCount(codePoint) != count || !isSymbol(codePoint)) return block()
+        typeface = symbols
+        try {
+            return block()
+        } finally {
+            typeface = textTypeface
+        }
     }
 
     fun measureCell(text: CharArray, start: Int, count: Int, bold: Boolean = isFakeBoldText): Float {
@@ -95,3 +116,10 @@ internal class TerminalTextPaint(typeface: Typeface, size: Float) : TextPaint() 
         return advance
     }
 }
+
+/**
+ * Arrows, technical and geometric symbols, dingbats, Braille, Powerline and legacy computing.
+ * Box drawing and block elements are missing because the terminal draws those itself.
+ */
+internal fun isSymbol(codePoint: Int) = codePoint in 0x2190..0x24FF || codePoint in 0x25A0..0x2BFF ||
+    codePoint in 0xE0A0..0xE0D4 || codePoint in 0x1FB00..0x1FBFF

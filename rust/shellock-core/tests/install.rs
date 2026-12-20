@@ -57,6 +57,29 @@ fn an_installed_key_can_log_in() {
 }
 
 #[test]
+fn not_knowing_the_new_key_yet_is_no_problem() {
+    let (old, new) = (key(), key());
+    let server = Sshd::start(&[&old.public_key], &["ed25519"]);
+    // The connection is already set to use the key that is being installed.
+    let mut client = install(&server, &new, &new.public_key);
+    let SessionEvent::Prompt { problem, .. } = client.next() else {
+        panic!("expected a prompt");
+    };
+    assert_eq!(problem, None);
+    // Any other key is a real problem.
+    client.session.answer_key(key().private_key);
+    let SessionEvent::Prompt { problem, .. } = client.next() else {
+        panic!("expected a prompt");
+    };
+    assert_eq!(
+        problem.as_deref(),
+        Some("The server did not accept the key")
+    );
+    client.session.answer_key(old.private_key.clone());
+    expect_installed(&mut client, false);
+}
+
+#[test]
 fn every_type_of_key_can_be_checked() {
     let old = key();
     let server = Sshd::start(&[&old.public_key], &["ed25519"]);

@@ -175,9 +175,10 @@ class SessionManager(
         current.dispose()
     }
 
-    /** Lets a connection log in with a key from now on, whatever its identity says. */
-    suspend fun useKey(connection: Connection, key: SshKey): Connection {
-        database.connections().keepLogin(connection.id, null, null, key.id)
+    /** Lets the connection log in with the installed key from now on, as the user who now has it. */
+    suspend fun useInstalledKey(installation: KeyInstallation): Connection {
+        val connection = installation.connection
+        database.connections().keepLogin(connection.id, installation.learned.username, null, installation.key.id)
         return database.connections().get(connection.id) ?: connection
     }
 
@@ -225,7 +226,7 @@ class SessionManager(
                 }
             }
 
-            is SessionEvent.Connected, is SessionEvent.KeyInstalled -> keepLearned(session)
+            is SessionEvent.Connected -> keepLearned(session)
 
             is SessionEvent.Closed -> SessionService.update(context, this)
 

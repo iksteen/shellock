@@ -50,7 +50,7 @@ pub(crate) async fn run(
         Ok(key) if !line.chars().any(char::is_control) => key,
         _ => return ended(CloseReason::Protocol, "this is not a public key"),
     };
-    let connection = match ssh::connect(&config, secrets, &events).await {
+    let connection = match ssh::connect(&config, secrets, Some(&key), &events).await {
         Ok(connection) => connection,
         Err(reason) => return reason,
     };

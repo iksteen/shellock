@@ -44,6 +44,7 @@ All protocols expose one interface: connect, write, resize, close, and an event 
 - Import from file or paste: OpenSSH, PEM/PKCS#8, PuTTY PPK, with passphrase support. RSA below 2048 bits and DSA are rejected.
 - Copy or share the public key. Private export only as passphrase-encrypted OpenSSH, after authentication.
 - Install on a server: choose an SSH or mosh connection, go through the same guided steps, and a small `sh` script appends the key to `~/.ssh/authorized_keys`. The key goes through standard input, never through the command line. The script only appends, creates what is missing with private permissions, and leaves a key that is already there alone.
+- That login is a one-off, so nothing from it is saved, except the username if the user then chooses to connect with the key. If the connection is already set to use the new key, it is tried, in case the server has it, but a refusal is expected and not shown as a problem.
 - Afterwards a second connection, which must present the same host key, asks the server whether the key would be accepted. That needs no signature, so the vault can stay locked. It reveals servers that use another file or distrust the directory.
 - Private keys are encrypted blobs, not native Keystore keys: Keystore offers ML-DSA-65/87 only (API 37), not ML-DSA-44. One storage path therefore serves all types.
 

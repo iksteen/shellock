@@ -238,9 +238,12 @@ impl Connection {
     }
 }
 
+///
+/// `installing` is a key that the server need not know yet: refusing it is no problem.
 pub(crate) async fn connect(
     config: &SshConfig,
     secrets: Secrets,
+    installing: Option<&PublicKey>,
     events: &Events,
 ) -> Result<Connection, Ended> {
     events
@@ -290,7 +293,7 @@ pub(crate) async fn connect(
         username: String::new(),
     };
     events.status(ConnectStep::Login, "Logging in…").await;
-    authenticate(&mut connection, secrets, events).await?;
+    authenticate(&mut connection, secrets, installing, events).await?;
     Ok(connection)
 }
 
@@ -412,6 +415,7 @@ impl Progress {
 async fn authenticate(
     connection: &mut Connection,
     secrets: Secrets,
+    installing: Option<&PublicKey>,
     events: &Events,
 ) -> Result<(), Ended> {
     let cancelled = || ended(CloseReason::AuthenticationFailed, "cancelled");
@@ -509,6 +513,8 @@ async fn authenticate(
                 None
             };
             status(format!("Trying the key ({})…", key.algorithm())).await;
+            let is_new =
+                installing.is_some_and(|new| new.key_data() == key.public_key().key_data());
             let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
             let result = connection
                 .handle
@@ -516,6 +522,9 @@ async fn authenticate(
                 .await
                 .map_err(fail)?;
             problem = explain(&result, "The server did not accept the key");
+            if is_new && problem.take().is_some() {
+                status("The server does not know this key yet".to_owned()).await;
+            }
             halfway |= is_partial(&result);
             progress.update(result);
         } else if by_password && let Some(password) = password.take() {
@@ -682,7 +691,7 @@ pub(crate) async fn run(
     events: Events,
     commands: mpsc::UnboundedReceiver<Command>,
 ) -> Ended {
-    let connection = match connect(&config, secrets, &events).await {
+    let connection = match connect(&config, secrets, None, &events).await {
         Ok(connection) => connection,
         Err(reason) => return reason,
     };

@@ -120,7 +120,7 @@ pub(crate) async fn run(
     let mut early = Early::default();
     let connect_events = events.clone();
     let connect = async {
-        let connection = ssh::connect(&ssh_config, secrets, &connect_events).await?;
+        let connection = ssh::connect(&ssh_config, secrets, None, &connect_events).await?;
         connect_events
             .status(ConnectStep::Mosh, "Starting mosh-server…")
             .await;

@@ -94,7 +94,7 @@ private fun Installed(installation: KeyInstallation, navigation: NavHostControll
     }
     if (installation.accepted != false) Button({
         scope.launchReporting(messages) {
-            val updated = manager.useKey(connection, key)
+            val updated = manager.useInstalledKey(installation)
             navigation.showSession(manager.open(updated).id)
             manager.endInstallation()
         }

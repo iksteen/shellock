@@ -325,7 +325,8 @@ private fun AskUsername(session: ConnectionAttempt) {
     }
     StepTitle("Who do you want to log in as?")
     CodeField(username, { username = it }, "Username", Modifier.focusRequester(rememberInitialFocus()), onDone = ::submit)
-    SwitchRow("Save with this connection", "Once the login works", save) { save = it }
+    // Installing a key is a single login. Connecting with the key afterwards keeps the username.
+    if (session !is KeyInstallation) SwitchRow("Save with this connection", "Once the login works", save) { save = it }
     Continue(username.isNotBlank(), ::submit)
 }
 
@@ -335,8 +336,10 @@ private fun AskLogin(session: ConnectionAttempt, question: Question.Prompt, kind
     val scope = rememberCoroutineScope()
     val allKeys by remember { container.database.keys().all() }.collectAsStateWithLifecycle(null)
     // The server does not know the key that is about to be installed.
-    val keys = allKeys?.filter { it.id != (session as? KeyInstallation)?.key?.id }
-    val byKey = kind.key && (session.byKey || !kind.password)
+    val installing = session as? KeyInstallation
+    val keys = allKeys?.filter { it.id != installing?.key?.id }
+    val offerKey = kind.key && (installing == null || !kind.password || !keys.isNullOrEmpty())
+    val byKey = offerKey && (session.byKey || !kind.password)
     // Not saveable: that would hand the password to the system.
     var password by remember { mutableStateOf("") }
     var savePassword by rememberSaveable { mutableStateOf(false) }
@@ -363,26 +366,30 @@ private fun AskLogin(session: ConnectionAttempt, question: Question.Prompt, kind
     StepTitle(question.title.ifBlank { "Log in" })
     if (question.instructions.isNotBlank()) Text(question.instructions)
     problem?.let { Problem(it) }
-    if (kind.password && kind.key) {
+    if (kind.password && offerKey) {
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             SegmentedButton(!byKey, { session.byKey = false }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("Password") }
             SegmentedButton(byKey, { session.byKey = true }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("Key") }
         }
     }
     if (byKey) {
-        if (!kind.password) Text("This server asks for a key.")
+        if (!kind.password) {
+            Text(if (installing == null) "This server asks for a key." else "This server asks for a key. Choose one that it already knows.")
+        }
         KeyChoice(keys, selected) { chosen = it }
         TextButton({ onNavigate(AddKey) }) { Text("Add a key") }
-        if (selected != null) {
+        if (selected != null && installing == null) {
             SwitchRow("Use this key from now on", "Saved with this connection once the login works", saveKey) { saveKey = it }
         }
         Continue(selected != null && !busy) {
-            if (selected != null) submit { container.sessions.answerKey(session, question, selected, saveKey) }
+            if (selected != null) submit { container.sessions.answerKey(session, question, selected, saveKey && installing == null) }
         }
     } else {
         val send = { submit { container.sessions.answerPassword(session, question, password, savePassword) } }
         PasswordField(password, { password = it }, "Password", Modifier.focusRequester(rememberInitialFocus()), onDone = send)
-        SwitchRow("Save with this connection", "In the vault, once the login works", savePassword) { savePassword = it }
+        if (installing == null) {
+            SwitchRow("Save with this connection", "In the vault, once the login works", savePassword) { savePassword = it }
+        }
         Continue(!busy, send)
     }
 }

@@ -298,12 +298,16 @@ impl Session {
             sender: event_sender,
             pending: pending.clone(),
         };
+        let closing = close_receiver.clone();
         let task = task(events.clone(), command_receiver, close_receiver);
         runtime().spawn(async move {
             // A separate task, so that a panic still produces a final event.
-            let (reason, detail) = tokio::spawn(task)
-                .await
-                .unwrap_or_else(|_| ended(CloseReason::Protocol, "internal error in the session"));
+            let (reason, detail) = match tokio::spawn(task).await {
+                // Closing also cancels a pending question, which can look like a failed login.
+                Ok(_) if *closing.borrow() => ended(CloseReason::LocalClose, ""),
+                Ok(ended) => ended,
+                Err(_) => ended(CloseReason::Protocol, "internal error in the session"),
+            };
             events.send(SessionEvent::Closed { reason, detail }).await;
         });
         Arc::new(Self {

@@ -77,6 +77,16 @@ cargo install cargo-ndk
 
 Gradle builds the Rust core and its Kotlin bindings as part of the app build.
 
+Signed release build:
+
+```sh
+tools/release.sh    # writes app/build/outputs/apk/release/shellock.apk
+```
+
+This needs the private key in `.signing/shellock-private.pem`, which git ignores. Its public half is
+[`keys/release-certificate.pem`](keys/release-certificate.pem). Android only updates an installed app with a build signed
+by the same key, so keep a backup. For builds of your own, remove the certificate and run `tools/release.sh new-key`.
+
 Tests:
 
 ```sh

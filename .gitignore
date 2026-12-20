@@ -10,3 +10,4 @@ rust/target/
 *.keystore
 *.jks
 .DS_Store
+.signing/

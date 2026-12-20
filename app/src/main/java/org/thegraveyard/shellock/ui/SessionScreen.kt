@@ -219,7 +219,7 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
             )
         }
         if (connecting) {
-            ConnectScreen(session, onClose = ::leave) { navigation.navigate(it) }
+            ConnectScreen(session, onClose = ::leave, onRetry = { container.sessions.reconnect(session) }, { navigation.navigate(it) })
         }
         SnackbarHost(LocalMessages.current, Modifier.align(Alignment.BottomCenter).safeDrawingPadding())
     }

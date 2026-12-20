@@ -8,6 +8,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, oneshot, watch};
 use zeroize::Zeroizing;
 
+use crate::install;
 use crate::mosh::{self, MoshConfig};
 use crate::ssh::{self, SshConfig};
 use crate::telnet::{self, TelnetConfig};
@@ -92,6 +93,8 @@ pub enum ConnectStep {
     Verify,
     Login,
     Mosh,
+    /// Adding a public key to the account.
+    Install,
 }
 
 /// What a prompt is about.
@@ -126,6 +129,12 @@ pub enum SessionEvent {
         /// Why the previous answer, or a stored secret, did not work.
         problem: Option<String>,
         fields: Vec<PromptField>,
+    },
+    /// `Session::install_key` only: the key is in place, and may have been before.
+    KeyInstalled {
+        already: bool,
+        /// Whether the server would let it log in, or `None` if that could not be found out.
+        accepted: Option<bool>,
     },
     /// Mosh only: the server stopped responding, or is back.
     Reachable { reachable: bool },
@@ -343,6 +352,21 @@ impl Session {
         Self::start(move |events, commands, close| {
             until_closed(close, async move {
                 ssh::run(config, secrets, size, snippets, events, commands).await
+            })
+        })
+    }
+
+    /// Logs in and adds a public key to the account's `authorized_keys`, then closes.
+    #[uniffi::constructor]
+    pub fn install_key(
+        config: SshConfig,
+        credentials: Credentials,
+        public_key: String,
+    ) -> Arc<Self> {
+        let secrets = Secrets::from(credentials);
+        Self::start(move |events, _, close| {
+            until_closed(close, async move {
+                install::run(config, secrets, &public_key, events).await
             })
         })
     }

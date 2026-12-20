@@ -59,9 +59,12 @@ fun ConnectionsScreen(navigation: NavHostController) {
             items(connections.orEmpty(), { "connection-${it.id}" }) { connection ->
                 ConnectionItem(
                     connection,
-                    onOpen = { navigation.showSession(container.sessions.open(connection).id) },
-                    onEdit = { navigation.navigate(EditConnection(connection.id)) },
-                )
+                    Modifier.clickable(onClickLabel = "Connect") { navigation.showSession(container.sessions.open(connection).id) },
+                ) {
+                    IconButton({ navigation.navigate(EditConnection(connection.id)) }) {
+                        AppIcon(R.drawable.ic_edit, "Edit ${connection.title}")
+                    }
+                }
             }
             if (connections?.isEmpty() == true) {
                 item { EmptyState("No connections yet", "Add a server to connect to with SSH, mosh or telnet.") }
@@ -71,7 +74,7 @@ fun ConnectionsScreen(navigation: NavHostController) {
 }
 
 @Composable
-private fun ConnectionItem(connection: Connection, onOpen: () -> Unit, onEdit: () -> Unit) = ListItem(
+fun ConnectionItem(connection: Connection, modifier: Modifier = Modifier, trailing: @Composable (() -> Unit)? = null) = ListItem(
     headlineContent = { Text(connection.title) },
     supportingContent = {
         Text(
@@ -86,8 +89,8 @@ private fun ConnectionItem(connection: Connection, onOpen: () -> Unit, onEdit: (
             Text(connection.protocol.label)
         }
     },
-    trailingContent = { IconButton(onEdit) { AppIcon(R.drawable.ic_edit, "Edit ${connection.title}") } },
-    modifier = Modifier.clickable(onClickLabel = "Connect", onClick = onOpen),
+    trailingContent = trailing,
+    modifier = modifier,
 )
 
 fun describe(session: TerminalSession): String = when (val state = session.state) {

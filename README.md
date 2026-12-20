@@ -26,6 +26,8 @@ working in a real Unix shell from a touch keyboard, without being careless with 
   overridden per connection, and a connection works without an identity too.
 - Generate or import SSH keys: Ed25519, RSA, ECDSA, and the post-quantum hybrid
   `ssh-mldsa44-ed25519`.
+- **Install a public key on a server** from the key's own screen, like `ssh-copy-id`. Shellock
+  logs in once, adds the key to `~/.ssh/authorized_keys`, and asks the server whether it accepts it.
 - Secrets are encrypted with a key held by Android Keystore and unlocked with your fingerprint,
   face or device PIN. They lock again after a timeout. Sensitive identities can ask every time.
 

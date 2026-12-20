@@ -54,10 +54,18 @@ impl Sshd {
         let root = directory.path();
         let port = free_port();
         std::fs::write(root.join("authorized_keys"), authorized_keys.join("\n")).unwrap();
+        // As in a real home directory, but never the one of whoever runs the tests.
+        std::fs::create_dir_all(root.join("home/.ssh")).unwrap();
+        std::os::unix::fs::symlink(
+            root.join("authorized_keys"),
+            root.join("home/.ssh/authorized_keys"),
+        )
+        .unwrap();
         // A predictable shell, independent of the user's own configuration.
+        let home = format!("#!/bin/sh\nexport HOME='{}/home'\n", root.display());
         std::fs::write(
             root.join("shell"),
-            "#!/bin/sh\ncd /\nif [ -n \"$SSH_ORIGINAL_COMMAND\" ]; then exec /bin/sh -c \"$SSH_ORIGINAL_COMMAND\"; fi\nPS1='READY> ' exec /bin/sh -i\n",
+            home + "cd /\nif [ -n \"$SSH_ORIGINAL_COMMAND\" ]; then exec /bin/sh -c \"$SSH_ORIGINAL_COMMAND\"; fi\nPS1='READY> ' exec /bin/sh -i\n",
         )
         .unwrap();
         let mut config = format!(

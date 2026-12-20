@@ -5,6 +5,9 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -19,6 +22,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.thegraveyard.shellock.ActivityGateway
+import org.thegraveyard.shellock.core.Credentials
 import org.thegraveyard.shellock.core.LocalEcho
 import org.thegraveyard.shellock.core.MoshConfig
 import org.thegraveyard.shellock.core.Session
@@ -108,42 +112,73 @@ class SessionManager(
         connect(session)
     }
 
-    private fun connect(session: TerminalSession) {
-        session.begin()
-        attempts[session.id]?.cancel()
-        attempts[session.id] = scope.launch {
+    private fun connect(session: TerminalSession) = attempt(session) { connection, ssh, credentials ->
+        val snippets = database.connections().startupSnippets(connection.id).map(Snippet::typed)
+        when (connection.protocol) {
+            Protocol.SSH -> Session.connectSsh(ssh, credentials, session.size, snippets)
+            Protocol.MOSH -> Session.connectMosh(ssh, moshConfig(connection), credentials, session.size, snippets)
+            Protocol.TELNET -> {
+                val telnet = TelnetConfig(connection.host, connection.port.toUShort(), connection.telnetAutoLogin)
+                Session.connectTelnet(telnet, credentials, session.size, snippets)
+            }
+        }
+    }
+
+    private fun attempt(attempt: ConnectionAttempt, start: suspend (Connection, SshConfig, Credentials) -> Session) {
+        attempt.begin()
+        attempts[attempt.id]?.cancel()
+        attempts[attempt.id] = scope.launch {
             try {
-                val connection = database.connections().get(session.connection.id) ?: session.connection
+                val connection = database.connections().get(attempt.connection.id) ?: attempt.connection
                 // Edited since the last attempt.
-                if (connection.title != session.connection.title) session.title = title(connection)
-                session.connection = connection
+                if (connection.title != attempt.connection.title) attempt.title = title(connection)
+                attempt.connection = connection
                 val login = database.loginFor(connection)
-                requestPermissions(session)
+                requestPermissions(attempt)
                 val known = database.knownHosts().forHost(hostName(connection), connection.port)
-                val snippets = database.connections().startupSnippets(connection.id).map(Snippet::typed)
+                val ssh = SshConfig(connection.host, connection.port.toUShort(), known.map(KnownHost::algorithm))
                 // Last, so that secrets are in memory only briefly.
                 val credentials = login.open(vault)
-                val ssh = SshConfig(connection.host, connection.port.toUShort(), known.map(KnownHost::algorithm))
                 val core = try {
-                    when (connection.protocol) {
-                        Protocol.SSH -> Session.connectSsh(ssh, credentials, session.size, snippets)
-                        Protocol.MOSH ->
-                            Session.connectMosh(ssh, moshConfig(connection), credentials, session.size, snippets)
-                        Protocol.TELNET -> {
-                            val telnet = TelnetConfig(connection.host, connection.port.toUShort(), connection.telnetAutoLogin)
-                            Session.connectTelnet(telnet, credentials, session.size, snippets)
-                        }
-                    }
+                    start(connection, ssh, credentials)
                 } finally {
                     credentials.wipe()
                 }
-                session.attach(core)
+                attempt.attach(core)
                 pauseIfLate()
                 SessionService.update(context, this@SessionManager)
             } catch (e: VaultException) {
-                session.fail(e.message.orEmpty())
+                attempt.fail(e.message.orEmpty())
             }
         }
+    }
+
+    // Installing a public key
+
+    /** At most one at a time. It ends with the screen that shows it. */
+    var installation by mutableStateOf<KeyInstallation?>(null)
+        private set
+
+    fun install(key: SshKey, connection: Connection) {
+        endInstallation()
+        installation = KeyInstallation(key, connection, scope, ::onEvent).also(::retryInstallation)
+    }
+
+    fun retryInstallation(installation: KeyInstallation) = attempt(installation) { _, ssh, credentials ->
+        Session.installKey(ssh, credentials, installation.key.publicKey)
+    }
+
+    fun endInstallation() {
+        val current = installation ?: return
+        installation = null
+        attempts.remove(current.id)?.cancel()
+        current.dispose()
+    }
+
+    /** Lets a connection log in with a key from now on, whatever its identity says. */
+    suspend fun useKey(connection: Connection, key: SshKey): Connection {
+        database.connections().keepLogin(connection.id, null, null, key.id)
+        return database.connections().get(connection.id) ?: connection
     }
 
     private fun moshConfig(connection: Connection) = MoshConfig(
@@ -156,21 +191,21 @@ class SessionManager(
         },
     )
 
-    private suspend fun requestPermissions(session: TerminalSession) {
-        val host = session.connection.host
+    private suspend fun requestPermissions(attempt: ConnectionAttempt) {
+        val host = attempt.connection.host
         if (LocalNetwork.isRestricted && !gateway.hasPermission(LocalNetwork.PERMISSION) && LocalNetwork.contains(host)) {
             // Connects even if refused: some local-looking addresses are reached through a VPN.
-            session.localNetworkRefused = !gateway.requestPermission(LocalNetwork.PERMISSION)
+            attempt.localNetworkRefused = !gateway.requestPermission(LocalNetwork.PERMISSION)
         } else {
-            session.localNetworkRefused = false
+            attempt.localNetworkRefused = false
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && usesService(session)) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && attempt is TerminalSession && usesService(attempt)) {
             // Without it the session also stays alive, but has no notification to end it from.
             gateway.requestPermission(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
-    private fun onEvent(session: TerminalSession, event: SessionEvent) {
+    private fun onEvent(session: ConnectionAttempt, event: SessionEvent) {
         when (event) {
             is SessionEvent.VerifyHostKey -> scope.launch {
                 val known = database.knownHosts().forHost(hostName(session.connection), session.connection.port)
@@ -190,7 +225,7 @@ class SessionManager(
                 }
             }
 
-            is SessionEvent.Connected -> keepLearned(session)
+            is SessionEvent.Connected, is SessionEvent.KeyInstalled -> keepLearned(session)
 
             is SessionEvent.Closed -> SessionService.update(context, this)
 
@@ -198,7 +233,7 @@ class SessionManager(
         }
     }
 
-    fun trustHostKey(session: TerminalSession, question: Question.NewHostKey) {
+    fun trustHostKey(session: ConnectionAttempt, question: Question.NewHostKey) {
         session.question = null
         scope.launch {
             val key = question.key
@@ -215,7 +250,7 @@ class SessionManager(
         }
     }
 
-    private fun keepLearned(session: TerminalSession) {
+    private fun keepLearned(session: ConnectionAttempt) {
         val learned = session.learned
         session.learned = Learned()
         if (learned.isEmpty) return
@@ -226,7 +261,7 @@ class SessionManager(
     }
 
     /** The answer to a question for a username. */
-    fun answerUsername(session: TerminalSession, username: String, save: Boolean) {
+    fun answerUsername(session: ConnectionAttempt, username: String, save: Boolean) {
         session.learned = Learned(username.takeIf { save })
         session.answerPrompt(listOf(username))
     }
@@ -236,7 +271,7 @@ class SessionManager(
      *
      * @throws VaultException if it cannot be saved; the question then remains.
      */
-    suspend fun answerPassword(session: TerminalSession, question: Question, password: String, save: Boolean) {
+    suspend fun answerPassword(session: ConnectionAttempt, question: Question, password: String, save: Boolean) {
         val sealed = if (save) vault.access { it.seal(Secret.PASSWORD, password.toByteArray()) } else null
         if (session.question !== question) return // The server gave up waiting.
         session.learned = session.learned.withLogin(sealed, null)
@@ -244,7 +279,7 @@ class SessionManager(
     }
 
     /** Logs in with a key. @throws VaultException if it cannot be read; the question then remains. */
-    suspend fun answerKey(session: TerminalSession, question: Question, key: SshKey, save: Boolean) {
+    suspend fun answerKey(session: ConnectionAttempt, question: Question, key: SshKey, save: Boolean) {
         val open = { sealer: Sealer -> sealer.open(Secret.PRIVATE_KEY, key.privateKey) }
         val privateKey = if (key.alwaysAsk) vault.accessAskingAlways(open) else vault.access(open)
         try {

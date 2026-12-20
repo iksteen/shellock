@@ -43,6 +43,8 @@ All protocols expose one interface: connect, write, resize, close, and an event 
 - Generate: Ed25519, mldsa44-ed25519, RSA (default 4096, minimum 3072), ECDSA (default P-256, also P-384/P-521).
 - Import from file or paste: OpenSSH, PEM/PKCS#8, PuTTY PPK, with passphrase support. RSA below 2048 bits and DSA are rejected.
 - Copy or share the public key. Private export only as passphrase-encrypted OpenSSH, after authentication.
+- Install on a server: choose an SSH or mosh connection, go through the same guided steps, and a small `sh` script appends the key to `~/.ssh/authorized_keys`. The key goes through standard input, never through the command line. The script only appends, creates what is missing with private permissions, and leaves a key that is already there alone.
+- Afterwards a second connection, which must present the same host key, asks the server whether the key would be accepted. That needs no signature, so the vault can stay locked. It reveals servers that use another file or distrust the directory.
 - Private keys are encrypted blobs, not native Keystore keys: Keystore offers ML-DSA-65/87 only (API 37), not ML-DSA-44. One storage path therefore serves all types.
 
 ### Vault

@@ -74,7 +74,9 @@ async fn bootstrap(connection: &Connection, config: &MoshConfig) -> Result<Boots
     let mut text = String::new();
     for locale in LOCALES {
         let command = config.server_command(locale)?;
-        let output = connection.exec(&command, BOOTSTRAP_OUTPUT_LIMIT).await?;
+        let output = connection
+            .exec(&command, None, BOOTSTRAP_OUTPUT_LIMIT)
+            .await?;
         if let Ok(bootstrap) = Bootstrap::parse(connection.peer, &output) {
             return Ok(bootstrap);
         }

@@ -9,6 +9,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -75,10 +76,10 @@ import org.thegraveyard.shellock.core.ConnectStep
 import org.thegraveyard.shellock.core.PromptKind
 import org.thegraveyard.shellock.data.Protocol
 import org.thegraveyard.shellock.data.SshKey
+import org.thegraveyard.shellock.session.ConnectionAttempt
+import org.thegraveyard.shellock.session.KeyInstallation
 import org.thegraveyard.shellock.session.Question
 import org.thegraveyard.shellock.session.SessionState
-import org.thegraveyard.shellock.session.TerminalSession
-import org.thegraveyard.shellock.session.steps
 import org.thegraveyard.shellock.vault.VaultException
 
 private val ConnectStep.label
@@ -87,14 +88,23 @@ private val ConnectStep.label
         ConnectStep.VERIFY -> "Verify"
         ConnectStep.LOGIN -> "Log in"
         ConnectStep.MOSH -> "Mosh"
+        ConnectStep.INSTALL -> "Install"
     }
 
 /**
- * Guides the user from a tap on a connection to a usable terminal: one step at a time, each
- * with at most one question.
+ * Guides the user from a tap on a connection to its goal, usually a terminal: one step at a
+ * time, each with at most one question.
+ *
+ * @param done shown once the goal is reached, for attempts that do not lead to another screen.
  */
 @Composable
-fun ConnectScreen(session: TerminalSession, onClose: () -> Unit, onNavigate: (Any) -> Unit) {
+fun ConnectScreen(
+    session: ConnectionAttempt,
+    onClose: () -> Unit,
+    onRetry: () -> Unit,
+    onNavigate: (Any) -> Unit,
+    done: @Composable ColumnScope.() -> Unit = {},
+) {
     val closed = session.state as? SessionState.Closed
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -103,11 +113,14 @@ fun ConnectScreen(session: TerminalSession, onClose: () -> Unit, onNavigate: (An
                 Modifier.weight(1f).verticalScroll(rememberScrollState()).widthIn(max = 560.dp).fillMaxWidth().padding(24.dp),
                 Arrangement.spacedBy(16.dp),
             ) {
-                val steps = session.connection.protocol.steps
-                if (steps.size > 1) StepTracker(steps, session.step, closed != null)
+                val steps = session.steps
+                if (steps.size > 1) {
+                    StepTracker(steps, if (session.established) null else session.step, closed != null && !session.established)
+                }
                 val question = session.question
                 when {
-                    closed != null -> Failure(session, closed, onNavigate)
+                    session.established -> done()
+                    closed != null -> Failure(session, closed, onRetry, onNavigate)
                     question != null -> key(question) { Ask(session, question, onClose, onNavigate) }
                     else -> Progress(session)
                 }
@@ -118,7 +131,7 @@ fun ConnectScreen(session: TerminalSession, onClose: () -> Unit, onNavigate: (An
 }
 
 @Composable
-private fun Header(session: TerminalSession, closed: Boolean, onClose: () -> Unit) {
+private fun Header(session: ConnectionAttempt, closed: Boolean, onClose: () -> Unit) {
     val connection = session.connection
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClose) { AppIcon(R.drawable.ic_close, if (closed) "Close" else "Cancel") }
@@ -134,13 +147,17 @@ private fun Header(session: TerminalSession, closed: Boolean, onClose: () -> Uni
     }
 }
 
+/** Without a [current] step, all are done. */
 @Composable
-private fun StepTracker(steps: List<ConnectStep>, current: ConnectStep, failed: Boolean) {
-    val position = steps.indexOf(current)
+private fun StepTracker(steps: List<ConnectStep>, current: ConnectStep?, failed: Boolean) {
+    val position = if (current == null) steps.size else steps.indexOf(current)
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().clearAndSetSemantics {
-            contentDescription = "Step ${position + 1} of ${steps.size}: ${current.label}" + if (failed) ", failed" else ""
+            contentDescription = when {
+                current == null -> "All ${steps.size} steps done"
+                else -> "Step ${position + 1} of ${steps.size}: ${current.label}" + if (failed) ", failed" else ""
+            }
         },
     ) {
         steps.forEachIndexed { index, step ->
@@ -188,35 +205,34 @@ private fun RowScope.StepLine(visible: Boolean, reached: Boolean) {
 }
 
 @Composable
-private fun StepTitle(text: String) =
+fun StepTitle(text: String) =
     Text(text, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
 
 @Composable
-private fun Progress(session: TerminalSession) {
+private fun Progress(session: ConnectionAttempt) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).semantics { liveRegion = LiveRegionMode.Polite },
         Arrangement.spacedBy(16.dp),
         Alignment.CenterVertically,
     ) {
         CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-        Text(describe(session))
+        Text((session.state as? SessionState.Connecting)?.message.orEmpty())
     }
     // Android reports a blocked connection only as a timeout, so not just afterwards.
     if (session.localNetworkRefused) LocalNetworkHint()
 }
 
 @Composable
-private fun Failure(session: TerminalSession, closed: SessionState.Closed, onNavigate: (Any) -> Unit) {
-    val manager = LocalContainer.current.sessions
-    StepTitle("Could not connect")
+private fun Failure(session: ConnectionAttempt, closed: SessionState.Closed, onRetry: () -> Unit, onNavigate: (Any) -> Unit) {
+    StepTitle(if (session.step == ConnectStep.INSTALL) "Could not install the key" else "Could not connect")
     Problem(closed.detail.ifEmpty { "The connection was closed" })
     if (session.localNetworkRefused && closed.reason == CloseReason.NETWORK) LocalNetworkHint()
-    Button({ manager.reconnect(session) }, Modifier.fillMaxWidth()) { Text("Try again") }
+    Button(onRetry, Modifier.fillMaxWidth()) { Text("Try again") }
     OutlinedButton({ onNavigate(EditConnection(session.connection.id)) }, Modifier.fillMaxWidth()) { Text("Edit connection") }
 }
 
 @Composable
-private fun Problem(text: String) = Text(
+fun Problem(text: String) = Text(
     text,
     Modifier.semantics { liveRegion = LiveRegionMode.Polite },
     color = MaterialTheme.colorScheme.error,
@@ -233,7 +249,7 @@ private fun LocalNetworkHint() {
 }
 
 @Composable
-private fun Ask(session: TerminalSession, question: Question, onClose: () -> Unit, onNavigate: (Any) -> Unit) {
+private fun Ask(session: ConnectionAttempt, question: Question, onClose: () -> Unit, onNavigate: (Any) -> Unit) {
     when (question) {
         is Question.NewHostKey -> NewHostKey(session, question)
         is Question.ChangedHostKey -> ChangedHostKey(session, question, onClose, onNavigate)
@@ -251,7 +267,7 @@ private fun Ask(session: TerminalSession, question: Question, onClose: () -> Uni
 // Verify
 
 @Composable
-private fun NewHostKey(session: TerminalSession, question: Question.NewHostKey) {
+private fun NewHostKey(session: ConnectionAttempt, question: Question.NewHostKey) {
     val manager = LocalContainer.current.sessions
     StepTitle("Is this the right server?")
     Text("This is the first connection to ${question.key.host}. Compare its fingerprint with what the server's administrator gave you.")
@@ -261,7 +277,7 @@ private fun NewHostKey(session: TerminalSession, question: Question.NewHostKey) 
 }
 
 @Composable
-private fun ChangedHostKey(session: TerminalSession, question: Question.ChangedHostKey, onClose: () -> Unit, onNavigate: (Any) -> Unit) {
+private fun ChangedHostKey(session: ConnectionAttempt, question: Question.ChangedHostKey, onClose: () -> Unit, onNavigate: (Any) -> Unit) {
     StepTitle("The server's key has changed")
     Problem("Someone may be intercepting the connection to ${question.key.host}.")
     Text("The server may also have been reinstalled. Nothing was sent, and Shellock will not connect.")
@@ -300,7 +316,7 @@ private fun Continue(enabled: Boolean = true, onClick: () -> Unit) =
     Button(onClick, Modifier.fillMaxWidth(), enabled) { Text("Continue") }
 
 @Composable
-private fun AskUsername(session: TerminalSession) {
+private fun AskUsername(session: ConnectionAttempt) {
     val manager = LocalContainer.current.sessions
     var username by rememberSaveable { mutableStateOf("") }
     var save by rememberSaveable { mutableStateOf(true) }
@@ -314,10 +330,12 @@ private fun AskUsername(session: TerminalSession) {
 }
 
 @Composable
-private fun AskLogin(session: TerminalSession, question: Question.Prompt, kind: PromptKind.Login, onNavigate: (Any) -> Unit) {
+private fun AskLogin(session: ConnectionAttempt, question: Question.Prompt, kind: PromptKind.Login, onNavigate: (Any) -> Unit) {
     val container = LocalContainer.current
     val scope = rememberCoroutineScope()
-    val keys by remember { container.database.keys().all() }.collectAsStateWithLifecycle(null)
+    val allKeys by remember { container.database.keys().all() }.collectAsStateWithLifecycle(null)
+    // The server does not know the key that is about to be installed.
+    val keys = allKeys?.filter { it.id != (session as? KeyInstallation)?.key?.id }
     val byKey = kind.key && (session.byKey || !kind.password)
     // Not saveable: that would hand the password to the system.
     var password by remember { mutableStateOf("") }
@@ -392,7 +410,7 @@ private fun KeyChoice(keys: List<SshKey>?, selected: SshKey?, onSelect: (SshKey)
 
 /** Questions that only the server understands, such as for a one-time code. */
 @Composable
-private fun AskForServer(session: TerminalSession, question: Question.Prompt) {
+private fun AskForServer(session: ConnectionAttempt, question: Question.Prompt) {
     val answers = remember { mutableStateListOf(*Array(question.fields.size) { "" }) }
     val focus = rememberInitialFocus()
     fun submit() = session.answerPrompt(answers.toList())
@@ -416,7 +434,7 @@ private fun AskForServer(session: TerminalSession, question: Question.Prompt) {
 private val clockTime = DateTimeFormatter.ofPattern("HH:mm:ss")
 
 @Composable
-private fun ConnectionLog(session: TerminalSession) {
+private fun ConnectionLog(session: ConnectionAttempt) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     var open by rememberSaveable { mutableStateOf(false) }

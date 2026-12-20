@@ -4,6 +4,7 @@
 //! Tokio runtime; the app pulls events from it with a blocking `next_event` on a
 //! thread of its own, so no native thread ever calls into the JVM.
 
+mod install;
 pub mod keys;
 pub mod mosh;
 pub mod session;

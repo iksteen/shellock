@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use russh::client::{self, AuthResult, Handle, KeyboardInteractiveAuthResponse};
-use russh::keys::{Algorithm, EcdsaCurve, HashAlg, PrivateKey, PrivateKeyWithHashAlg};
+use russh::keys::{Algorithm, EcdsaCurve, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKey};
 use russh::{ChannelMsg, Disconnect, MethodKind, Preferred, cipher, kex, mac};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
@@ -88,6 +88,7 @@ fn host_key_algorithms(known: &[String]) -> Vec<Algorithm> {
 struct Outcome {
     rejected: bool,
     disconnect: Option<String>,
+    host_key: Option<PublicKey>,
 }
 
 struct Client {
@@ -118,8 +119,9 @@ impl client::Handler for Client {
             public_key: plain.to_openssh()?.trim_end().to_owned(),
         };
         let accepted = self.events.verify_host_key(host_key).await;
-        if !accepted && let Ok(mut outcome) = self.outcome.lock() {
-            outcome.rejected = true;
+        if let Ok(mut outcome) = self.outcome.lock() {
+            outcome.rejected = !accepted;
+            outcome.host_key = accepted.then(|| key.clone());
         }
         Ok(accepted)
     }
@@ -178,6 +180,7 @@ pub(crate) struct Connection {
     outcome: Arc<Mutex<Outcome>>,
     /// The address that was actually reached.
     pub(crate) peer: IpAddr,
+    username: String,
 }
 
 impl Connection {
@@ -201,10 +204,19 @@ impl Connection {
     }
 
     /// Runs a command without a terminal and returns its output, bounded in size.
-    pub(crate) async fn exec(&self, command: &str, limit: usize) -> Result<Vec<u8>, Ended> {
+    pub(crate) async fn exec(
+        &self,
+        command: &str,
+        input: Option<Vec<u8>>,
+        limit: usize,
+    ) -> Result<Vec<u8>, Ended> {
         let fail = |error: russh::Error| self.lost(error.to_string());
         let mut channel = self.handle.channel_open_session().await.map_err(fail)?;
         channel.exec(true, command).await.map_err(fail)?;
+        if let Some(input) = input {
+            channel.data_bytes(input).await.map_err(fail)?;
+            channel.eof().await.map_err(fail)?;
+        }
         let mut output = Vec::new();
         while let Some(message) = channel.wait().await {
             match message {
@@ -253,19 +265,7 @@ pub(crate) async fn connect(
         .status(ConnectStep::Verify, "Checking the server's identity…")
         .await;
 
-    let client_config = client::Config {
-        client_id: russh::SshId::Standard(Cow::Borrowed("SSH-2.0-shellock")),
-        preferred: Preferred {
-            kex: Cow::Borrowed(KEX),
-            key: Cow::Owned(host_key_algorithms(&config.known_host_algorithms)),
-            cipher: Cow::Borrowed(CIPHERS),
-            mac: Cow::Borrowed(MACS),
-            ..Preferred::DEFAULT
-        },
-        keepalive_interval: Some(KEEPALIVE),
-        nodelay: true,
-        ..client::Config::default()
-    };
+    let client_config = client_config(host_key_algorithms(&config.known_host_algorithms));
     let outcome = Arc::new(Mutex::new(Outcome::default()));
     let client = Client {
         host: config.host.clone(),
@@ -287,10 +287,96 @@ pub(crate) async fn connect(
         handle,
         outcome,
         peer,
+        username: String::new(),
     };
     events.status(ConnectStep::Login, "Logging in…").await;
     authenticate(&mut connection, secrets, events).await?;
     Ok(connection)
+}
+
+fn client_config(host_keys: Vec<Algorithm>) -> client::Config {
+    client::Config {
+        client_id: russh::SshId::Standard(Cow::Borrowed("SSH-2.0-shellock")),
+        preferred: Preferred {
+            kex: Cow::Borrowed(KEX),
+            key: Cow::Owned(host_keys),
+            cipher: Cow::Borrowed(CIPHERS),
+            mac: Cow::Borrowed(MACS),
+            ..Preferred::DEFAULT
+        },
+        keepalive_interval: Some(KEEPALIVE),
+        nodelay: true,
+        ..client::Config::default()
+    }
+}
+
+/// Accepts only the server that the user accepted before.
+struct SameServer(PublicKey);
+
+impl client::Handler for SameServer {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        presented: &russh::keys::PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        Ok(matches!(
+            presented,
+            russh::keys::PublicKeyOrCertificate::PublicKey { key, .. }
+                if key.key_data() == self.0.key_data()
+        ))
+    }
+}
+
+/// Never signs. Being asked to means that the server would take the key.
+struct Probe;
+
+enum Probed {
+    Accepted,
+    Failed,
+}
+
+impl From<russh::SendError> for Probed {
+    fn from(_: russh::SendError) -> Self {
+        Self::Failed
+    }
+}
+
+impl russh::Signer for Probe {
+    type Error = Probed;
+
+    async fn auth_sign(
+        &mut self,
+        _: &russh::keys::agent::AgentIdentity,
+        _: Option<HashAlg>,
+        _: Vec<u8>,
+    ) -> Result<Vec<u8>, Probed> {
+        Err(Probed::Accepted)
+    }
+}
+
+impl Connection {
+    /// Whether the server would let this key log in to the same account. Needs a connection
+    /// of its own, but not the private key. `None` if that cannot be found out.
+    pub(crate) async fn accepts(&self, config: &SshConfig, key: PublicKey) -> Option<bool> {
+        let host_key = self.outcome.lock().ok()?.host_key.clone()?;
+        let algorithms = host_key_algorithms(&[host_key.algorithm().to_string()]);
+        let stream = connect_tcp(&config.host, config.port).await.ok()?;
+        let config = Arc::new(client_config(algorithms));
+        let mut handle = client::connect_stream(config, stream, SameServer(host_key))
+            .await
+            .ok()?;
+        let hash = key.algorithm().is_rsa().then_some(HashAlg::Sha512);
+        let result = handle
+            .authenticate_publickey_with(&self.username, key, hash, &mut Probe)
+            .await;
+        let _ = handle.disconnect(Disconnect::ByApplication, "", "").await;
+        match result {
+            Ok(AuthResult::Failure { .. }) => Some(false),
+            Ok(AuthResult::Success) | Err(Probed::Accepted) => Some(true),
+            Err(Probed::Failed) => None,
+        }
+    }
 }
 
 fn describe_handshake_error(error: &russh::Error) -> String {
@@ -489,6 +575,7 @@ async fn authenticate(
         }
     }
     status(format!("Logged in as {username}")).await;
+    connection.username = username;
     Ok(())
 }
 

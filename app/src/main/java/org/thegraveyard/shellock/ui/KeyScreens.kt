@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.navigation.NavHostController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -231,7 +232,8 @@ private fun ImportKey(onDone: () -> Unit) {
 }
 
 @Composable
-fun KeyDetailsScreen(id: Long, onDone: () -> Unit) {
+fun KeyDetailsScreen(id: Long, navigation: NavHostController) {
+    val onDone: () -> Unit = { navigation.popBackStack() }
     val container = LocalContainer.current
     val messages = LocalMessages.current
     val context = LocalContext.current
@@ -257,7 +259,8 @@ fun KeyDetailsScreen(id: Long, onDone: () -> Unit) {
             Text(current.fingerprint, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
         }
         SectionTitle("Public key")
-        Hint("Add this line to ~/.ssh/authorized_keys on the server. It is not secret.")
+        Button({ navigation.navigate(InstallKey(id)) }, Modifier.fillMaxWidth()) { Text("Install on a server") }
+        Hint("Or add this line to ~/.ssh/authorized_keys on the server yourself. It is not secret.")
         SelectionContainer {
             Text(
                 current.publicKey.let { if (it.length > 400) it.take(300) + "…" + it.takeLast(60) else it },
@@ -266,7 +269,7 @@ fun KeyDetailsScreen(id: Long, onDone: () -> Unit) {
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button({
+            OutlinedButton({
                 scope.launch {
                     clipboard.setClipEntry(ClipData.newPlainText("SSH public key", current.publicKey).toClipEntry())
                 }

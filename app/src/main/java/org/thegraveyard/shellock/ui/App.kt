@@ -36,6 +36,8 @@ import org.thegraveyard.shellock.keybar.KeyBarEditorScreen
 
 @Serializable data class KeyDetails(val id: Long)
 
+@Serializable data class InstallKey(val id: Long)
+
 @Serializable object KnownHosts
 
 @Serializable object EditKeyBar
@@ -64,7 +66,8 @@ fun App(container: AppContainer) {
             composable<EditConnection> { ConnectionEditScreen(it.toRoute<EditConnection>().id, navigation) }
             composable<EditIdentity> { IdentityEditScreen(it.toRoute<EditIdentity>().id, navigation::popBackStack) }
             composable<AddKey> { AddKeyScreen(navigation::popBackStack) }
-            composable<KeyDetails> { KeyDetailsScreen(it.toRoute<KeyDetails>().id, navigation::popBackStack) }
+            composable<KeyDetails> { KeyDetailsScreen(it.toRoute<KeyDetails>().id, navigation) }
+            composable<InstallKey> { InstallKeyScreen(it.toRoute<InstallKey>().id, navigation) }
             composable<KnownHosts> { KnownHostsScreen(navigation::popBackStack) }
             composable<EditKeyBar> { KeyBarEditorScreen(navigation::popBackStack) }
         }

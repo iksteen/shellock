@@ -104,6 +104,9 @@ fun SettingsScreen(navigation: NavHostController) {
             )
             Hint("In a terminal, the volume keys change it too.")
             LinkRow("Key bar", "The row of keys above the keyboard") { navigation.navigate(EditKeyBar) }
+
+            SectionTitle("About")
+            LinkRow("Licences", "Of Shellock and the software it contains") { navigation.navigate(ShowLicenses) }
         }
     }
     if (confirmReset) {

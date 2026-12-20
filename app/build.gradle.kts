@@ -1,3 +1,8 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipFile
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -127,6 +132,108 @@ abstract class UniffiBindingsTask : DefaultTask() {
     }
 }
 
+/**
+ * Collects the licences of everything that ends up in the app, for its Licences screen. What cannot
+ * be found out is in licenses/components.json. A library without a known licence fails the build.
+ */
+abstract class LicensesTask : DefaultTask() {
+    @get:Internal abstract val root: DirectoryProperty
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sources: ConfigurableFileCollection
+
+    /** The Android libraries, as group:name:version, and where they are. */
+    @get:Input abstract val libraries: MapProperty<String, String>
+
+    @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
+
+    @get:Inject abstract val exec: ExecOperations
+
+    private val texts = linkedMapOf<String, Pair<Int, String>>()
+
+    private fun add(text: String): Int =
+        texts.getOrPut(text.lowercase().split(Regex("\\s+")).joinToString(" ").trim()) { texts.size to text.trim('\n', '\r') }.first
+
+    private fun file(path: Any?) = root.get().file(path as String).asFile.readText()
+
+    private fun entry(section: String, name: String, version: String, license: String, url: String, texts: List<Int>): Map<String, Any> {
+        if (texts.isEmpty()) throw GradleException("No licence text for $name ($license): see licenses/components.json")
+        return mapOf("section" to section, "name" to name, "version" to version, "license" to license, "url" to url, "texts" to texts.distinct())
+    }
+
+    @TaskAction
+    @Suppress("UNCHECKED_CAST")
+    fun collect() {
+        val known = JsonSlurper().parseText(file("licenses/components.json")) as Map<String, Any>
+        val standard = known["texts"] as Map<String, String>
+        val included = (known["included"] as List<Map<String, Any>>).map {
+            entry("INCLUDED", it["name"] as String, "", it["license"] as String, it["url"] as String, (it["files"] as List<*>).map { path -> add(file(path)) })
+        }
+        val result = mapOf(
+            "components" to included + android(known["android"] as Map<String, Map<String, Any>>, standard) + rust(standard),
+            "texts" to texts.values.map { it.second },
+        )
+        outputDirectory.get().file("licenses.json").asFile.writeText(JsonOutput.toJson(result))
+    }
+
+    private fun android(known: Map<String, Map<String, Any>>, standard: Map<String, String>) =
+        libraries.get().toSortedMap().entries.groupBy { it.key.substringBefore(':') }.map { (group, modules) ->
+            val rules = modules.map { (id, path) ->
+                val rule = known.filterKeys(id::startsWith).maxByOrNull { it.key.length }?.value
+                    ?: throw GradleException("What is the licence of $id? Add it to licenses/components.json")
+                val found = ZipFile(path).use { zip ->
+                    zip.entries().asSequence().filter { Regex("(META-INF/(.*/)?)?(LICENSE|NOTICE)(\\.txt)?").matches(it.name) }
+                        .map { add(zip.getInputStream(it).reader().readText()) }.toList()
+                } + (rule["files"] as List<*>?).orEmpty().map { add(file(it)) }
+                rule to found.ifEmpty { listOfNotNull(standard[rule["license"]]).map { add(file(it)) } }
+                    .ifEmpty { throw GradleException("No licence text for $id: see licenses/components.json") }
+            }
+            entry(
+                "ANDROID", group, modules.joinToString("\n") { it.key.substringAfter(':').replace(':', ' ') },
+                rules.map { it.first["license"] as String }.distinct().joinToString(" AND "), rules.first().first["url"] as String, rules.flatMap { it.second },
+            )
+        }
+
+    /** The crates that are linked into the core: not those that only run while building it. */
+    @Suppress("UNCHECKED_CAST")
+    private fun rust(standard: Map<String, String>): List<Map<String, Any>> {
+        val output = ByteArrayOutputStream()
+        exec.exec {
+            workingDir = root.get().dir("rust").asFile
+            commandLine(
+                "cargo", "metadata", "--format-version", "1", "--locked",
+                "--filter-platform", "aarch64-linux-android", "--filter-platform", "x86_64-linux-android",
+            )
+            standardOutput = output
+        }
+        val metadata = JsonSlurper().parseText(output.toString("UTF-8")) as Map<String, Any>
+        val packages = (metadata["packages"] as List<Map<String, Any?>>).associateBy { it["id"] as String }
+        val nodes = ((metadata["resolve"] as Map<String, Any>)["nodes"] as List<Map<String, Any>>).associateBy { it["id"] as String }
+        val linked = linkedSetOf<String>()
+        val pending = ArrayDeque(packages.filterValues { it["name"] == "shellock-ffi" }.keys)
+        while (pending.isNotEmpty()) {
+            val id = pending.removeFirst()
+            if ((packages.getValue(id)["targets"] as List<Map<String, Any>>).any { "proc-macro" in it["kind"] as List<*> }) continue
+            if (!linked.add(id)) continue
+            for (dependency in nodes.getValue(id)["deps"] as List<Map<String, Any>>) {
+                if ((dependency["dep_kinds"] as List<Map<String, Any?>>).any { it["kind"] == null }) pending += dependency["pkg"] as String
+            }
+        }
+        // Those without a source are in this repository.
+        return linked.map(packages::getValue).filter { it["source"] != null }.sortedBy { "${it["name"]} ${it["version"]}" }.map { crate ->
+            val license = crate["license"] as String? ?: "see below"
+            val found = File(crate["manifest_path"] as String).parentFile.listFiles().orEmpty().sorted()
+                .filter { it.isFile && Regex("(un)?licen[cs]e.*|copying.*|notice.*|copyright.*", RegexOption.IGNORE_CASE).matches(it.name) }
+                .map { add(it.readText()) }
+                .ifEmpty { standard.filterKeys { it in license.split(Regex("[ ()/]+")) }.values.map { add(file(it)) } }
+            val name = crate["name"] as String
+            val version = crate["version"] as String
+            entry("RUST", name, version, license, "https://crates.io/crates/$name/$version", found)
+        }
+    }
+}
+
 val rustWorkspace = rootProject.layout.projectDirectory.dir("rust")
 val rustSources = fileTree(rustWorkspace) {
     include("Cargo.toml", "Cargo.lock", "*/Cargo.toml", "*/uniffi.toml", "*/src/**")
@@ -149,6 +256,18 @@ androidComponents {
                 sdkComponents.sdkDirectory.map { it.dir("ndk/$androidNdk").asFile.absolutePath },
             )
         }
+        val licenses = tasks.register<LicensesTask>("licenses$name") {
+            root.set(rootProject.layout.projectDirectory)
+            sources.from(
+                rustWorkspace.file("Cargo.lock"), fileTree(rustWorkspace) { include("*/Cargo.toml", "*/LICENSE*", "*/src/**/LICENSE") },
+                rootProject.fileTree("licenses"), rootProject.files("LICENSE", "NOTICE", "termlib/LICENSE", "termlib/lib/src/main/cpp/libvterm/LICENSE"),
+            )
+            libraries.set(
+                variant.runtimeConfiguration.incoming.artifactView { componentFilter { it is ModuleComponentIdentifier } }
+                    .artifacts.resolvedArtifacts.map { all -> all.associate { it.id.componentIdentifier.displayName to it.file.absolutePath } },
+            )
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(licenses, LicensesTask::outputDirectory)
         variant.sources.jniLibs?.addGeneratedSourceDirectory(cargo, CargoNdkTask::outputDirectory)
         variant.sources.kotlin?.addGeneratedSourceDirectory(uniffiBindings, UniffiBindingsTask::outputDirectory)
     }

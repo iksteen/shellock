@@ -50,6 +50,10 @@ import org.thegraveyard.shellock.keybar.KeyBarEditorScreen
 
 @Serializable object EditKeyBar
 
+@Serializable object ShowLicenses
+
+@Serializable data class ShowLicense(val index: Int)
+
 private enum class Tab(val label: String, val icon: Int) {
     CONNECTIONS("Connections", R.drawable.ic_connections),
     IDENTITIES("Identities", R.drawable.ic_key),
@@ -108,6 +112,8 @@ fun App(container: AppContainer) {
             composable<InstallKey> { InstallKeyScreen(it.toRoute<InstallKey>().id, navigation) }
             composable<KnownHosts> { KnownHostsScreen(navigation::popBackStack) }
             composable<EditKeyBar> { KeyBarEditorScreen(navigation::popBackStack) }
+            composable<ShowLicenses> { LicensesScreen(navigation::popBackStack) { navigation.navigate(ShowLicense(it)) } }
+            composable<ShowLicense> { LicenseScreen(it.toRoute<ShowLicense>().index, navigation::popBackStack) }
         }
         RequestedConnection(container, navigation, messages)
     }

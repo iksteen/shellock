@@ -5,8 +5,8 @@
 Shellock is an Android terminal client for **SSH**, **mosh** and **telnet**. It is built for
 working in a real Unix shell from a touch keyboard, without being careless with your keys.
 
-> **Status:** 0.1, complete but young. Tested on an Android 17 emulator against OpenSSH 10.6,
-> mosh 1.4 and a Linux telnetd, not yet on real phones. See [docs/PLAN.md](docs/PLAN.md) for the design.
+> **Status:** 0.1, complete but young. Tested on emulators with Android 16 and 17 against OpenSSH 10.6,
+> mosh 1.4 and a Linux telnetd, and in use on a phone with Android 16. See [docs/PLAN.md](docs/PLAN.md) for the design.
 
 ## What it does
 
@@ -106,10 +106,16 @@ rust/test.sh    # needs OpenSSH and mosh-server on this machine
 | `rust/shellock-core/` | SSH, telnet, key handling, and the common session interface |
 | `rust/shellock-mosh/` | Mosh client, vendored from [wandcs/mosh-client-rs](https://github.com/wandcs/mosh-client-rs), with pause and restore added |
 | `rust/shellock-ffi/` | Kotlin bindings (UniFFI) |
-| `docs/` | Design and implementation plan |
+| `licenses/` | Licence texts and the list of bundled software |
+| `tools/` | Scripts for release builds, fonts and the logo |
+| `docs/` | Design and implementation plan, logo |
 
 ## Licence
 
 Apache-2.0, see [LICENSE](LICENSE). Vendored code keeps its own licence, see [NOTICE](NOTICE).
+
+The app lists the licences of everything it contains under *Settings › Licences*. The build collects them from the
+libraries themselves, and from [`licenses/components.json`](licenses/components.json) what they do not say. It stops
+when a library has no known licence, so that a new one cannot be forgotten.
 
 Shellock is not affiliated with the Mosh, OpenSSH or ConnectBot projects.

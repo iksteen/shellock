@@ -1,0 +1,31 @@
+{
+  "included": [
+    {"name": "Shellock", "license": "Apache-2.0", "url": "", "files": ["NOTICE", "LICENSE"]},
+    {"name": "termlib", "license": "Apache-2.0", "url": "https://github.com/connectbot/termlib", "files": ["termlib/LICENSE"]},
+    {"name": "libvterm", "license": "MIT", "url": "https://www.leonerd.org.uk/code/libvterm/", "files": ["termlib/lib/src/main/cpp/libvterm/LICENSE"]},
+    {"name": "mosh-client-rs", "license": "MIT OR Apache-2.0", "url": "https://github.com/wandcs/mosh-client-rs", "files": ["rust/shellock-mosh/LICENSE-MIT", "rust/shellock-mosh/LICENSE-APACHE"]},
+    {"name": "vt100", "license": "MIT", "url": "https://github.com/doy/vt100-rust", "files": ["rust/shellock-mosh/src/vt100/LICENSE"]},
+    {"name": "Rust standard library", "license": "MIT OR Apache-2.0", "url": "https://github.com/rust-lang/rust", "files": ["licenses/rust-std-NOTICE.txt", "licenses/Unicode-3.0.txt", "LICENSE"]},
+    {"name": "libffi", "license": "MIT", "url": "https://github.com/libffi/libffi", "files": ["licenses/libffi-MIT.txt"]},
+    {"name": "JetBrains Mono", "license": "OFL-1.1", "url": "https://github.com/JetBrains/JetBrainsMono", "files": ["licenses/jetbrains-mono-OFL.txt"]},
+    {"name": "Adwaita Mono", "license": "OFL-1.1", "url": "https://gitlab.gnome.org/GNOME/adwaita-fonts", "files": ["licenses/adwaita-mono-OFL.txt"]}
+  ],
+  "android": {
+    "androidx.": {"license": "Apache-2.0", "url": "https://developer.android.com/jetpack/androidx"},
+    "androidx.datastore:datastore-preferences-external-protobuf": {"license": "BSD-3-Clause", "url": "https://developer.android.com/jetpack/androidx"},
+    "com.google.android.material:": {"license": "Apache-2.0", "url": "https://github.com/material-components/material-components-android"},
+    "com.google.errorprone:": {"license": "Apache-2.0", "url": "https://github.com/google/error-prone"},
+    "com.google.guava:": {"license": "Apache-2.0", "url": "https://github.com/google/guava"},
+    "com.squareup.okio:": {"license": "Apache-2.0", "url": "https://github.com/square/okio"},
+    "net.java.dev.jna:": {"license": "Apache-2.0", "url": "https://github.com/java-native-access/jna", "files": ["LICENSE"]},
+    "org.jetbrains": {"license": "Apache-2.0", "url": "https://github.com/JetBrains/kotlin"},
+    "org.jetbrains:": {"license": "Apache-2.0", "url": "https://github.com/JetBrains/java-annotations"},
+    "org.jetbrains.kotlinx:": {"license": "Apache-2.0", "url": "https://github.com/Kotlin"},
+    "org.jspecify:": {"license": "Apache-2.0", "url": "https://github.com/jspecify/jspecify"},
+    "org.slf4j:": {"license": "MIT", "url": "https://github.com/qos-ch/slf4j"}
+  },
+  "texts": {
+    "Apache-2.0": "LICENSE",
+    "MPL-2.0": "licenses/MPL-2.0.txt"
+  }
+}

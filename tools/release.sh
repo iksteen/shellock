@@ -2,6 +2,7 @@
 # Builds the release APK and signs it.
 #   tools/release.sh new-key    create the signing key, once
 #   tools/release.sh            build and sign
+#   tools/release.sh sign UNSIGNED SIGNED    only sign an APK
 # The private key stays in .signing/, which git ignores. Its certificate, the public half, is committed.
 # SHELLOCK_SIGNING_KEY_FILE names a private key elsewhere, for automated builds.
 set -eu
@@ -29,10 +30,14 @@ fi
     { echo "$key does not belong to $certificate." >&2; exit 1; }
 sdk=${ANDROID_HOME:-$(sed -n 's/^sdk\.dir=//p' local.properties)}
 tools=$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 | sort -V | tail -1)
-unsigned=app/build/outputs/apk/release/app-release-unsigned.apk
-signed=app/build/outputs/apk/release/shellock.apk
-
-./gradlew -q :app:assembleRelease
+if [ "${1:-}" = sign ]; then
+    unsigned=$2
+    signed=$3
+else
+    unsigned=app/build/outputs/apk/release/app-release-unsigned.apk
+    signed=app/build/outputs/apk/release/shellock.apk
+    ./gradlew -q :app:assembleRelease
+fi
 rm -f "$signed"
 "$tools/zipalign" -c -P 16 4 "$unsigned"
 temporary=$(mktemp -d)

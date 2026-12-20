@@ -1,0 +1,12 @@
+name: Android and Rust tools
+description: Installs what the runner lacks for building the app.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        # Not a pipe: that counts as failed here, because "yes" never gets to finish.
+        "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+          'platforms;android-37.1' 'ndk;27.1.12297006' 'cmake;3.22.1' < <(yes 2>/dev/null) >/dev/null
+        rustup target add aarch64-linux-android x86_64-linux-android
+        test -x ~/.cargo/bin/cargo-ndk || cargo install cargo-ndk --version 4.1.2 --locked

@@ -102,6 +102,16 @@ This needs the private key in `.signing/shellock-private.pem`, which git ignores
 [`keys/release-certificate.pem`](keys/release-certificate.pem). Android only updates an installed app with a build signed
 by the same key, so keep a backup. For builds of your own, remove the certificate and run `tools/release.sh new-key`.
 
+The version comes from the latest tag. Pushing a tag makes [`release.yml`](.github/workflows/release.yml) test, build
+and, once approved, sign and publish a release:
+
+```sh
+git tag v1.2.3-rc.1 && git push origin v1.2.3-rc.1    # a release candidate, shown as a pre-release
+git tag v1.2.3 && git push origin v1.2.3              # the release
+```
+
+Candidates have the same key and application ID, so each version installs over the previous one.
+
 Tests:
 
 ```sh

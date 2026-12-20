@@ -4,6 +4,8 @@ on:
   push:
     branches: ["**"]
   pull_request:
+  # By a release, see release.yml.
+  workflow_call:
 
 permissions:
   contents: read
@@ -33,13 +35,8 @@ jobs:
             ~/.cargo/bin/cargo-ndk
             ~/.cargo/registry
             rust/target
-          key: android-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', '.github/workflows/build.yml') }}
-      - name: Install the Android and Rust tools
-        run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
-            'platforms;android-37.1' 'ndk;27.1.12297006' 'cmake;3.22.1' >/dev/null
-          rustup target add aarch64-linux-android x86_64-linux-android
-          test -x ~/.cargo/bin/cargo-ndk || cargo install cargo-ndk --version 4.1.2 --locked
+          key: android-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', '.github/actions/android-tools/action.yml') }}
+      - uses: ./.github/actions/android-tools
       - name: Test and lint
         run: ./gradlew --continue :app:testDebugUnitTest :termlib:testDebugUnitTest :app:lintDebug
       - name: Build the app as it is released, but unsigned

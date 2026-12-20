@@ -26,8 +26,6 @@ android {
         applicationId = "org.thegraveyard.shellock"
         minSdk = androidMinSdk
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -251,8 +249,62 @@ val uniffiBindings = tasks.register<UniffiBindingsTask>("uniffiBindings") {
     sources.from(rustSources)
 }
 
+/**
+ * The version comes from the tag: v1.2.3, or v1.2.3-rc.1 for a release candidate. Builds on GitHub
+ * name it in SHELLOCK_VERSION. Others take the latest tag, so that they install over that release.
+ */
+abstract class VersionSource : ValueSource<String, VersionSource.Parameters> {
+    interface Parameters : ValueSourceParameters {
+        val given: Property<String>
+        val directory: DirectoryProperty
+    }
+
+    @get:Inject abstract val exec: ExecOperations
+
+    override fun obtain(): String {
+        parameters.given.orNull?.let { version ->
+            requireNotNull(code(version)) { "\"$version\" is not a version like 1.2.3 or 1.2.3-rc.1" }
+            return version
+        }
+        val tags = ByteArrayOutputStream()
+        try {
+            exec.exec {
+                workingDir = parameters.directory.get().asFile
+                commandLine("git", "tag", "--merged", "HEAD", "--list", "v*")
+                standardOutput = tags
+                errorOutput = ByteArrayOutputStream()
+                isIgnoreExitValue = true
+            }
+        } catch (_: Exception) {
+            // No git, or not a clone.
+        }
+        val latest = tags.toString().lines().map { it.removePrefix("v") }.filter { code(it) != null }.maxByOrNull { code(it)!! }
+        return (latest ?: "0.0.0") + "+dev"
+    }
+
+    companion object {
+        private val pattern = Regex("(0|[1-9]\\d{0,2})\\.(0|[1-9]\\d?)\\.(0|[1-9]\\d?)(?:-rc\\.([1-9]\\d?))?(?:\\+dev)?")
+
+        /** Increases with each version: 1.2.3-rc.1 is 1020301, rc.2 is 1020302, and 1.2.3 itself 1020399. */
+        fun code(version: String): Int? {
+            val (major, minor, patch, candidate) = pattern.matchEntire(version)?.destructured ?: return null
+            if (candidate == "99") return null
+            return ((major.toInt() * 100 + minor.toInt()) * 100 + patch.toInt()) * 100 + (candidate.toIntOrNull() ?: 99)
+        }
+    }
+}
+
+val version = providers.of(VersionSource::class) {
+    parameters.given.set(providers.environmentVariable("SHELLOCK_VERSION"))
+    parameters.directory.set(rootProject.layout.projectDirectory)
+}
+
 androidComponents {
     onVariants { variant ->
+        variant.outputs.forEach { output ->
+            output.versionName.set(version)
+            output.versionCode.set(version.map { VersionSource.code(it)!! })
+        }
         val name = variant.name.replaceFirstChar(Char::uppercase)
         val cargo = tasks.register<CargoNdkTask>("cargoNdk$name") {
             workspace.set(rustWorkspace)

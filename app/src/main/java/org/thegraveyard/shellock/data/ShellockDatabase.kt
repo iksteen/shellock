@@ -64,6 +64,10 @@ interface IdentityDao {
     @Query("SELECT * FROM identity WHERE id = :id")
     suspend fun get(id: Long): Identity?
 
+    /** An identity that asks every time and uses this key. */
+    @Query("SELECT * FROM identity WHERE keyId = :keyId AND alwaysAsk ORDER BY name COLLATE NOCASE LIMIT 1")
+    suspend fun askingForKey(keyId: Long): Identity?
+
     @Upsert
     suspend fun save(identity: Identity)
 
@@ -85,9 +89,8 @@ interface KeyDao {
     @Query("UPDATE ssh_key SET name = :name WHERE id = :id")
     suspend fun rename(id: Long, name: String)
 
-    /** Replaces the sealed key with one that asks for every use. */
-    @Query("UPDATE ssh_key SET privateKey = :sealed, alwaysAsk = 1 WHERE id = :id")
-    suspend fun makeAlwaysAsk(id: Long, sealed: ByteArray)
+    @Query("UPDATE ssh_key SET privateKey = :sealed, alwaysAsk = :alwaysAsk WHERE id = :id")
+    suspend fun reseal(id: Long, sealed: ByteArray, alwaysAsk: Boolean)
 
     @Query("DELETE FROM ssh_key WHERE id = :id")
     suspend fun delete(id: Long)

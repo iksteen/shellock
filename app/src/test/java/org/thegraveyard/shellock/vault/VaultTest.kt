@@ -113,6 +113,46 @@ class VaultTest {
     }
 
     @Test
+    fun aKeyCanStartAndStopAskingEveryTime() = runTest {
+        val vault = vault()
+        val sealed = vault.access { it.seal(Secret.PRIVATE_KEY, secret) }
+        val id = database.keys().insert(SshKey(0, "key", "ssh-ed25519", null, "", "", false, sealed))
+        suspend fun stored() = database.keys().get(id)!!
+        for (alwaysAsk in listOf(true, false)) {
+            prompts = 0
+            cancel = true
+            val refused = runCatching { database.setAlwaysAsk(vault, id, alwaysAsk) }.exceptionOrNull()
+            assertTrue(refused is VaultException.Cancelled)
+            assertEquals(!alwaysAsk, stored().alwaysAsk)
+
+            // Even though the vault is open.
+            cancel = false
+            database.setAlwaysAsk(vault, id, alwaysAsk)
+            assertEquals(2, prompts)
+            val key = stored()
+            assertEquals(alwaysAsk, key.alwaysAsk)
+            assertArrayEquals(secret, vault.access(alwaysAsk) { it.open(Secret.PRIVATE_KEY, key.privateKey) })
+            val other = runCatching { vault.access(!alwaysAsk) { it.open(Secret.PRIVATE_KEY, key.privateKey) } }
+            assertTrue(other.exceptionOrNull() is VaultException.Failed)
+        }
+    }
+
+    @Test
+    fun aKeyKeepsAskingForAnIdentityThatAsksEveryTime() = runTest {
+        val vault = vault()
+        val sealed = vault.accessAskingAlways { it.seal(Secret.PRIVATE_KEY, secret) }
+        val id = database.keys().insert(SshKey(0, "key", "ssh-ed25519", null, "", "", true, sealed))
+        database.identities().save(Identity(1, "relaxed", null, null, id, alwaysAsk = false))
+        database.identities().save(Identity(2, "strict", null, null, id, alwaysAsk = true))
+        assertTrue(runCatching { database.setAlwaysAsk(vault, id, false) }.exceptionOrNull() is IllegalStateException)
+        assertTrue(database.keys().get(id)!!.alwaysAsk)
+
+        database.identities().delete(2)
+        database.setAlwaysAsk(vault, id, false)
+        assertFalse(database.keys().get(id)!!.alwaysAsk)
+    }
+
+    @Test
     fun aSecretCannotBePassedOffAsAnother() = runTest {
         val vault = vault()
         val sealed = vault.access { it.seal(Secret.PASSWORD, secret) }

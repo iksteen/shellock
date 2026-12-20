@@ -52,7 +52,7 @@ All protocols expose one interface: connect, write, resize, close, and an event 
 - A random data key encrypts all secrets (AES-256-GCM, with the kind of secret as associated data). It is wrapped by a Keystore key that requires biometric or device credential via `BiometricPrompt` `CryptoObject`; StrongBox is used when present.
 - The unwrapped data key lives in memory only and is wiped after the background timeout (default 5 min), on manual lock, and on process death.
 - Secrets are deliberately not bound to their database row. Whoever can rewrite the app's database can also change the host and the known host key of a connection, so it would not stop them.
-- "Always ask" identities and keys use a second data key and Keystore key, with a prompt for each use. The data key is never kept. A key that is attached to an "always ask" identity becomes "always ask" itself, or it could be used through another connection.
+- "Always ask" identities and keys use a second data key and Keystore key, with a prompt for each use. The data key is never kept. A key that is attached to an "always ask" identity becomes "always ask" itself, or it could be used through another connection; it cannot be switched off while such an identity uses it. Logging in asks if either of the two does.
 - Passwords and keys cross into Rust only at authentication and are zeroized there. No secrets in logs, backups or device transfers (`allowBackup=false`, data extraction rules), or screenshots (`FLAG_SECURE` on secret screens).
 - Removing the device screen lock destroys Keystore keys. The app detects this and explains that secrets must be re-entered. Without a screen lock, secrets can be typed per connection but not saved.
 

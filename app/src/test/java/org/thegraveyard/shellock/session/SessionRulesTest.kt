@@ -56,6 +56,10 @@ class SessionRulesTest {
         // Also when the identity only contributes an ordinary key.
         val keyOnly = Identity(1, "strict", "me", null, 1, alwaysAsk = true)
         assertTrue(login(Connection(identityId = 1), keyOnly, key(1)).alwaysAsk)
+        // And when only the key asks.
+        val relaxed = Identity(1, "relaxed", "me", blob, 1, alwaysAsk = false)
+        assertTrue(login(Connection(identityId = 1), relaxed, key(1, alwaysAsk = true)).alwaysAsk)
+        assertFalse(login(Connection(identityId = 1), relaxed, key(1)).alwaysAsk)
         // Not when the connection replaces everything.
         val replaced = Connection(identityId = 1, password = blob, keyId = 2)
         assertFalse(login(replaced, strict, key(1), key(2)).alwaysAsk)

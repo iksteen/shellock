@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -284,10 +285,10 @@ fun <T> Choice(label: String, options: List<T>, selected: T, onSelect: (T) -> Un
 }
 
 @Composable
-fun SwitchRow(title: String, hint: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
+fun SwitchRow(title: String, hint: String?, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp)
-            .clickable(role = Role.Switch) { onChange(!checked) }.padding(vertical = 4.dp),
+            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange).padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -295,7 +296,7 @@ fun SwitchRow(title: String, hint: String?, checked: Boolean, onChange: (Boolean
             if (hint != null) Hint(hint)
         }
         Spacer(Modifier.size(16.dp))
-        Switch(checked, null)
+        Switch(checked, null, enabled = enabled)
     }
 }
 

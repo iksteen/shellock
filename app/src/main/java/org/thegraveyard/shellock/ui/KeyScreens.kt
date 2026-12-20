@@ -51,9 +51,12 @@ import org.thegraveyard.shellock.core.exportKey
 import org.thegraveyard.shellock.core.generateKey
 import org.thegraveyard.shellock.core.importKey
 import org.thegraveyard.shellock.core.keyNeedsPassphrase
+import org.thegraveyard.shellock.data.Identity
 import org.thegraveyard.shellock.data.SshKey
 import org.thegraveyard.shellock.data.keyComment
 import org.thegraveyard.shellock.vault.Secret
+import org.thegraveyard.shellock.vault.access
+import org.thegraveyard.shellock.vault.setAlwaysAsk
 
 private const val MAX_KEY_FILE = 64 * 1024
 
@@ -143,8 +146,15 @@ private fun GenerateKey(onDone: () -> Unit) {
 }
 
 @Composable
-private fun AskEveryTime(checked: Boolean, onChange: (Boolean) -> Unit) =
-    SwitchRow("Ask every time", "Needs your fingerprint or screen lock for each use, even if the vault is open.", checked, onChange)
+private fun AskEveryTime(checked: Boolean, requiredBy: Identity? = null, onChange: (Boolean) -> Unit) = SwitchRow(
+    "Ask every time",
+    if (requiredBy == null) {
+        "Needs your fingerprint or screen lock for each use, even if the vault is open."
+    } else {
+        "Needed for the identity “${requiredBy.name}”, which asks every time."
+    },
+    checked, enabled = requiredBy == null, onChange,
+)
 
 private fun readKeyFile(context: Context, uri: Uri): String {
     val bytes = context.contentResolver.openInputStream(uri)?.use { it.readNBytesCompat(MAX_KEY_FILE + 1) }
@@ -239,8 +249,12 @@ fun KeyDetailsScreen(id: Long, navigation: NavHostController) {
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    val key by produceState<SshKey?>(null, id) { value = container.database.keys().get(id) }
+    val stored by produceState<Pair<SshKey?, Identity?>>(null to null, id) {
+        value = container.database.keys().get(id) to container.database.identities().askingForKey(id)
+    }
+    val (key, requiredBy) = stored
     var name by remember(key) { mutableStateOf(key?.name.orEmpty()) }
+    var alwaysAsk by remember(key) { mutableStateOf(key?.alwaysAsk == true) }
     var exporting by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val current = key ?: return
@@ -250,10 +264,11 @@ fun KeyDetailsScreen(id: Long, navigation: NavHostController) {
     FormScreen("Key", onDone, {
         TextButton({
             scope.launchReporting(messages) {
+                container.database.setAlwaysAsk(container.vault, id, alwaysAsk)
                 container.database.keys().rename(id, name.trim())
                 onDone()
             }
-        }, enabled = name.isNotBlank() && name != current.name) { Text("Save") }
+        }, enabled = name.isNotBlank() && (name != current.name || alwaysAsk != current.alwaysAsk)) { Text("Save") }
     }) {
         NameField(name, { name = it })
         Text(keyTypeName(current.algorithm, current.bits))
@@ -282,7 +297,8 @@ fun KeyDetailsScreen(id: Long, navigation: NavHostController) {
             }) { Text("Share") }
         }
         SectionTitle("Private key")
-        Hint(if (current.alwaysAsk) "Stored in the vault. Asks for every use." else "Stored in the vault.")
+        Hint("Stored in the vault.")
+        AskEveryTime(alwaysAsk, requiredBy) { alwaysAsk = it }
         OutlinedButton({ exporting = true }) { Text("Export with a passphrase") }
         TextButton({ confirmDelete = true }) { Text("Delete key", color = MaterialTheme.colorScheme.error) }
     }

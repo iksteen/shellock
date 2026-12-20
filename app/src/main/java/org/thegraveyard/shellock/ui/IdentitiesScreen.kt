@@ -26,26 +26,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
-import org.thegraveyard.shellock.AppContainer
 import org.thegraveyard.shellock.R
 import org.thegraveyard.shellock.data.Identity
 import org.thegraveyard.shellock.data.SshKey
-import org.thegraveyard.shellock.vault.Sealer
 import org.thegraveyard.shellock.vault.Secret
-import org.thegraveyard.shellock.vault.Vault
-
-suspend fun <T> Vault.access(alwaysAsk: Boolean, block: (Sealer) -> T): T =
-    if (alwaysAsk) accessAskingAlways(block) else access(block)
-
-private suspend fun AppContainer.makeKeyAlwaysAsk(id: Long) {
-    val key = database.keys().get(id)?.takeUnless { it.alwaysAsk } ?: return
-    val plain = vault.access { it.open(Secret.PRIVATE_KEY, key.privateKey) }
-    try {
-        database.keys().makeAlwaysAsk(id, vault.accessAskingAlways { it.seal(Secret.PRIVATE_KEY, plain) })
-    } finally {
-        plain.fill(0)
-    }
-}
+import org.thegraveyard.shellock.vault.access
+import org.thegraveyard.shellock.vault.setAlwaysAsk
 
 /** `ssh-ed25519` and the like, as people know them. */
 fun keyTypeName(algorithm: String, bits: Int?) = when (algorithm) {
@@ -157,7 +143,7 @@ fun IdentityEditScreen(id: Long, onDone: () -> Unit) {
                 }
             }
             // Otherwise the key would stay available without asking, for example to another connection.
-            if (alwaysAsk) keyId?.let { container.makeKeyAlwaysAsk(it) }
+            if (alwaysAsk) keyId?.let { container.database.setAlwaysAsk(container.vault, it, true) }
             val user = username.trim().ifEmpty { null }
             val title = name.trim().ifEmpty { user ?: "Identity" }
             container.database.identities().save(Identity(id, title, user, sealed, keyId, alwaysAsk))

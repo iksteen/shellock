@@ -41,8 +41,9 @@ working in a real Unix shell from a touch keyboard, without being careless with 
 - The **volume keys** change the text size, for all terminals and for good.
 - **Symbols that Android lacks**, such as `⏵`, Powerline separators and legacy computing shapes, come
   from a small built-in font.
-- **Mouse support** with standard terminal mouse codes: tap to click, drag to press, move and
-  release, two fingers to scroll. Physical mice work too.
+- **Mouse support** with standard terminal mouse codes: tap to click, swipe to scroll, hold
+  and then move to drag. Physical mice work too. Swiping also scrolls full-screen programs that do not
+  use the mouse, such as `less`.
 
 ## Requirements
 

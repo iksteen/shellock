@@ -10,7 +10,8 @@
   - `Terminal.cpp`/`.h`, `TerminalNative.kt`: expose `vterm_mouse_move` and `vterm_mouse_button`.
   - `TerminalEmulator.kt`: `mouseMode`, `dispatchMouseMove`, `dispatchMouseButton`.
   - `TerminalMouse.kt` (new): touch and physical mouse gestures.
-  - `Terminal.kt`: `mouseEnabled` parameter, mouse gestures ahead of the normal ones, wheel of a physical mouse.
+  - `Terminal.kt`: `mouseEnabled` parameter, mouse gestures ahead of the normal ones, wheel of a physical mouse,
+    arrow keys for scrolling in full-screen programs without mouse support.
   - `TerminalMouseTest.kt` (new).
 - `TerminalEmulator.kt`: `pasteText` removes control characters, which could end a bracketed paste early, and turns
   line ends into carriage returns. `PasteTest.kt` (new).

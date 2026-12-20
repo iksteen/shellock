@@ -141,6 +141,7 @@ private val CURLY_UNDERLINE_PATH = ThreadLocal.withInitial { Path() }
 private enum class GestureType {
     Undetermined,
     Scroll,
+    ArrowKeys,
     Page,
     Selection,
     Zoom,
@@ -982,6 +983,11 @@ internal fun TerminalWithAccessibility(
         onComposeControllerAvailable?.invoke(composeController)
     }
 
+    // Full-screen programs have no local history to scroll. One that uses the mouse is left alone
+    // when mouseEnabled is off, because it would not expect arrow keys.
+    fun scrollsWithArrowKeys() = screenState.snapshot.alternateScreen &&
+        terminalEmulator.mouseMode.value == MouseMode.Off && selectionManager.mode == SelectionMode.NONE
+
     // Scroll controller implementation
     val scrollController = remember(screenState, scrollOffset, scope, maxScroll) {
         object : ScrollController {
@@ -1209,8 +1215,13 @@ internal fun TerminalWithAccessibility(
                                     }
                                     reporter.wheel(change.position, button, ceil(abs(steps)).toInt())
                                 } else {
-                                    screenState.scrollBy((-scroll.y * WHEEL_HISTORY_ROWS).roundToInt())
-                                    coroutineScope.launch { scrollOffset.snapTo(screenState.scrollbackPosition * baseCharHeight) }
+                                    val rows = (-scroll.y * WHEEL_HISTORY_ROWS).roundToInt()
+                                    if (scrollsWithArrowKeys()) {
+                                        terminalEmulator.scrollWithArrowKeys(rows)
+                                    } else {
+                                        screenState.scrollBy(rows)
+                                        coroutineScope.launch { scrollOffset.snapTo(screenState.scrollbackPosition * baseCharHeight) }
+                                    }
                                 }
                                 change.consume()
                             } else if (mode == MouseMode.Move && event.type == PointerEventType.Move) {
@@ -1240,7 +1251,9 @@ internal fun TerminalWithAccessibility(
                                 if (down.isPhysicalMouse) {
                                     physicalMouseGesture(down, reporter)
                                 } else {
-                                    touchMouseGesture(down, reporter)
+                                    touchMouseGesture(down, reporter) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    }
                                 }
                                 modifierManager?.clearTransients()
                                 return@awaitEachGesture
@@ -1527,6 +1540,7 @@ internal fun TerminalWithAccessibility(
                             var initialScrollOffset = 0f
                             var singleTouch = true
                             var pendingPageDrag = 0f
+                            var pendingArrowDrag = 0f
                             val pagingCandidate = currentOnPageGesture != null &&
                                 down.position.x <= size.width / 3f &&
                                 selectionManager.mode == SelectionMode.NONE
@@ -1582,6 +1596,8 @@ internal fun TerminalWithAccessibility(
                                                 abs(panAccumulator.y) > abs(panAccumulator.x)
                                             ) {
                                                 GestureType.Page
+                                            } else if (scrollsWithArrowKeys()) {
+                                                GestureType.ArrowKeys
                                             } else {
                                                 GestureType.Scroll
                                             }
@@ -1590,6 +1606,7 @@ internal fun TerminalWithAccessibility(
                                                 // Include movement accumulated during touch slop and the zoom grace period.
                                                 pendingPageDrag = -panAccumulator.y + dragAmount.y
                                             }
+                                            pendingArrowDrag = panAccumulator.y - dragAmount.y
                                             // Adjust initialScrollOffset so (initial + panAccumulator) matches current offset
                                             initialScrollOffset = scrollOffset.value - panAccumulator.y
                                         }
@@ -1615,6 +1632,16 @@ internal fun TerminalWithAccessibility(
                                                     )
                                                 }
                                                 pendingPageDrag -= pages * step
+                                            }
+                                        }
+
+                                        GestureType.ArrowKeys -> {
+                                            // As for paging, until another finger joins.
+                                            if (singleTouch) {
+                                                pendingArrowDrag += dragAmount.y
+                                                val rows = (pendingArrowDrag / baseCharHeight).toInt()
+                                                terminalEmulator.scrollWithArrowKeys(rows)
+                                                pendingArrowDrag -= rows * baseCharHeight
                                             }
                                         }
 

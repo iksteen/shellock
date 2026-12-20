@@ -107,7 +107,8 @@ All protocols expose one interface: connect, write, resize, close, and an event 
 
 ### Mouse
 - termlib has no mouse support, but its bundled libvterm does. The patch exposes the mouse-mode property and calls `vterm_mouse_move` / `vterm_mouse_button`, so libvterm does the encoding (X10, SGR 1006 and others).
-- When the remote app enables mouse mode: tap is click, drag is press/move/release, two-finger scroll is the wheel. Press is held back briefly so a second finger can still turn it into a scroll. Physical mice get buttons, wheel and hover.
+- When the remote app enables mouse mode: tap is click, a swipe with one or two fingers is the wheel (at the place where it began, along one axis), and holding still first is press/move/release. Physical mice get buttons, wheel and hover.
+- A full-screen program that does not use the mouse, such as `less`, gets arrow keys for a swipe or the wheel: there is no local history to scroll.
 - Pasted text loses its control characters, which could otherwise end a bracketed paste early. Links ask before they open and show their real target; only web links open.
 - A toggle in the session menu returns touch to text selection while mouse mode is active.
 - Files: `termlib/lib/src/main/cpp/Terminal.cpp`, `TerminalNative.kt`, `TerminalEmulator.kt`, and the gesture block in `Terminal.kt`.

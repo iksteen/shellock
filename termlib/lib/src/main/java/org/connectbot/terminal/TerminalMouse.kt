@@ -47,12 +47,6 @@ object MouseButton {
     const val WHEEL_RIGHT = 7
 }
 
-/**
- * How long a first finger waits for a second one before it counts as a press. Without this,
- * every two-finger scroll would start with a click.
- */
-private const val TOUCH_PRESS_DELAY_MS = 90L
-
 /** Translates pointer positions to terminal mouse events for one gesture. */
 internal class MouseReporter(
     private val terminal: TerminalEmulator,
@@ -84,56 +78,64 @@ internal class MouseReporter(
 }
 
 /**
- * One finger is the left button: a tap clicks, a drag presses, moves and releases. Two fingers
- * turn the wheel.
+ * A tap clicks and a swipe turns the wheel, also with two fingers. Holding still first presses
+ * the left button, until the finger is lifted.
  */
-internal suspend fun AwaitPointerEventScope.touchMouseGesture(down: PointerInputChange, reporter: MouseReporter) {
+internal suspend fun AwaitPointerEventScope.touchMouseGesture(down: PointerInputChange, reporter: MouseReporter, onHold: () -> Unit) {
     down.consume()
-    val second = try {
-        withTimeout(TOUCH_PRESS_DELAY_MS) { awaitSecondFinger(down.id) }
+    val start = try {
+        withTimeout(viewConfiguration.longPressTimeoutMillis) { awaitTouchStart(down) }
     } catch (_: PointerEventTimeoutCancellationException) {
-        SecondFinger.None
+        TouchStart.Hold
     }
-    when (second) {
-        SecondFinger.Down -> wheelGesture(reporter)
-
-        SecondFinger.Tap -> {
+    when (start) {
+        TouchStart.Tap -> {
             reporter.button(down.position, MouseButton.LEFT, true)
             reporter.button(down.position, MouseButton.LEFT, false)
         }
 
-        SecondFinger.None -> {
-            var position = down.position
-            reporter.button(position, MouseButton.LEFT, true)
-            try {
-                while (true) {
-                    val change = awaitPointerEvent().changes.find { it.id == down.id } ?: break
-                    if (change.isConsumed) break
-                    position = change.position
-                    reporter.move(position)
-                    change.consume()
-                    if (change.changedToUpIgnoreConsumed() || !change.pressed) break
-                }
-            } finally {
-                // Also when the gesture is cancelled: a button must never stay down.
-                reporter.button(position, MouseButton.LEFT, false)
-            }
+        TouchStart.Swipe -> wheelGesture(down.position, reporter)
+
+        TouchStart.SecondFinger -> wheelGesture(currentEvent.centroid(), reporter)
+
+        TouchStart.Hold -> {
+            onHold()
+            dragGesture(down, reporter)
         }
 
-        SecondFinger.Cancelled -> {}
+        TouchStart.Cancelled -> {}
     }
 }
 
-private enum class SecondFinger { Down, Tap, None, Cancelled }
+private enum class TouchStart { Tap, Swipe, SecondFinger, Hold, Cancelled }
 
-private suspend fun AwaitPointerEventScope.awaitSecondFinger(first: PointerId): SecondFinger {
+private suspend fun AwaitPointerEventScope.awaitTouchStart(down: PointerInputChange): TouchStart {
     while (true) {
         val event = awaitPointerEvent()
-        if (event.changes.any { it.isConsumed }) return SecondFinger.Cancelled
-        if (event.changes.count { it.pressed } > 1) return SecondFinger.Down
-        val change = event.changes.find { it.id == first } ?: return SecondFinger.Cancelled
+        if (event.changes.any { it.isConsumed }) return TouchStart.Cancelled
+        if (event.changes.count { it.pressed } > 1) return TouchStart.SecondFinger
+        val change = event.changes.find { it.id == down.id } ?: return TouchStart.Cancelled
         change.consume()
-        if (!change.pressed) return SecondFinger.Tap
+        if (!change.pressed) return TouchStart.Tap
+        if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) return TouchStart.Swipe
+    }
+}
+
+private suspend fun AwaitPointerEventScope.dragGesture(down: PointerInputChange, reporter: MouseReporter) {
+    var position = down.position
+    reporter.button(position, MouseButton.LEFT, true)
+    try {
+        while (true) {
+            val change = awaitPointerEvent().changes.find { it.id == down.id } ?: break
+            if (change.isConsumed) break
+            position = change.position
+            reporter.move(position)
+            change.consume()
+            if (change.changedToUpIgnoreConsumed() || !change.pressed) break
+        }
+    } finally {
+        // Also when the gesture is cancelled: a button must never stay down.
+        reporter.button(position, MouseButton.LEFT, false)
     }
 }
 
@@ -142,10 +144,13 @@ private fun PointerEvent.centroid(): Offset {
     return pressed.fold(Offset.Zero) { sum, change -> sum + change.position } / pressed.size.toFloat()
 }
 
-private suspend fun AwaitPointerEventScope.wheelGesture(reporter: MouseReporter) {
-    val steps = WheelSteps(reporter)
-    var fingers = currentEvent.changes.count { it.pressed }
+/** @param start where the fingers went down. The wheel turns there, so that it stays in one pane. */
+private suspend fun AwaitPointerEventScope.wheelGesture(start: Offset, reporter: MouseReporter) {
+    val steps = WheelSteps(start, reporter)
+    val atLeast = currentEvent.changes.count { it.pressed }
+    var fingers = atLeast
     var previous = currentEvent.centroid()
+    steps.drag(previous - start)
     while (true) {
         val event = awaitPointerEvent()
         event.changes.forEach { it.consume() }
@@ -153,26 +158,45 @@ private suspend fun AwaitPointerEventScope.wheelGesture(reporter: MouseReporter)
         if (pressed == 0) return
         val position = event.centroid()
         // The centre jumps when a finger is added or lifted; that is not movement.
-        if (pressed == fingers && pressed > 1) steps.drag(position, position - previous)
+        if (pressed == fingers && pressed >= atLeast) steps.drag(position - previous)
         fingers = pressed
         previous = position
     }
 }
 
-/** Turns movement into whole wheel steps. Content follows the fingers. */
-private class WheelSteps(private val reporter: MouseReporter) {
+/** Turns movement into whole wheel steps, along one axis per gesture. Content follows the fingers. */
+private class WheelSteps(private val position: Offset, private val reporter: MouseReporter) {
     private var pending = Offset.Zero
+    private var vertical: Boolean? = null
 
-    fun drag(position: Offset, amount: Offset) {
+    fun drag(amount: Offset) {
         pending += amount
         val unit = reporter.wheelUnit
-        val horizontal = (pending.x / unit.x).toInt()
-        val vertical = (pending.y / unit.y).toInt()
-        reporter.wheel(position, if (vertical > 0) MouseButton.WHEEL_UP else MouseButton.WHEEL_DOWN, abs(vertical))
-        reporter.wheel(position, if (horizontal > 0) MouseButton.WHEEL_LEFT else MouseButton.WHEEL_RIGHT, abs(horizontal))
-        pending -= Offset(horizontal * unit.x, vertical * unit.y)
+        val columns = pending.x / unit.x
+        val rows = pending.y / unit.y
+        if (vertical == null && maxOf(abs(columns), abs(rows)) >= 1) vertical = abs(rows) >= abs(columns)
+        when (vertical) {
+            true -> {
+                reporter.wheel(position, if (rows > 0) MouseButton.WHEEL_UP else MouseButton.WHEEL_DOWN, abs(rows.toInt()))
+                pending -= Offset(0f, rows.toInt() * unit.y)
+            }
+
+            false -> {
+                reporter.wheel(position, if (columns > 0) MouseButton.WHEEL_LEFT else MouseButton.WHEEL_RIGHT, abs(columns.toInt()))
+                pending -= Offset(columns.toInt() * unit.x, 0f)
+            }
+
+            null -> {}
+        }
     }
 }
+
+/**
+ * Scrolls a full-screen program that does not use the mouse, such as `less`, with the arrow keys.
+ *
+ * @param rows positive to go back
+ */
+internal fun TerminalEmulator.scrollWithArrowKeys(rows: Int) = repeat(abs(rows)) { dispatchKey(0, if (rows > 0) VTermKey.UP else VTermKey.DOWN) }
 
 private val PointerEvent.terminalButtons: Set<Int>
     get() = buildSet {

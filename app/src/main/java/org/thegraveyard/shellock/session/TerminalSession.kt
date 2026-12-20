@@ -14,8 +14,8 @@ import org.thegraveyard.shellock.core.TerminalSize
 import org.thegraveyard.shellock.data.Connection
 import org.thegraveyard.shellock.data.Protocol
 
-val TerminalBackground = Color(0xFF0B100E)
-val TerminalForeground = Color(0xFFDEE5E0)
+val TerminalBackground = Color(0xFF0A0F1C)
+val TerminalForeground = Color(0xFFE6EDF7)
 
 /** A terminal and the connection behind it, which may be replaced by reconnecting. */
 class TerminalSession(

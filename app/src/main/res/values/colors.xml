@@ -1,3 +1,5 @@
 <resources>
-    <color name="launcher_background">#0F2A22</color>
+    <color name="signal_mint">#5EF2B5</color>
+    <color name="deep_night">#0A0F1C</color>
+    <color name="console_navy">#111A2E</color>
 </resources>

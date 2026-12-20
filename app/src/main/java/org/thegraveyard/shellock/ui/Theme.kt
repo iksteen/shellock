@@ -7,73 +7,82 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.em
+import org.thegraveyard.shellock.R
 
-private val Moss = Color(0xFF8FD6A8)
-private val Sand = Color(0xFFE9C46A)
+private val Mint = Color(0xFF5EF2B5)
+private val Night = Color(0xFF0A0F1C)
+private val Navy = Color(0xFF111A2E)
+private val Paper = Color(0xFFE6EDF7)
+/** For warnings, such as a connection without encryption. */
+private val Amber = Color(0xFFFFB86B)
 
 private val Dark = darkColorScheme(
-    primary = Moss,
-    onPrimary = Color(0xFF06351F),
-    primaryContainer = Color(0xFF1F4D37),
-    onPrimaryContainer = Color(0xFFC4F2D3),
-    secondary = Sand,
-    onSecondary = Color(0xFF3D2E00),
-    secondaryContainer = Color(0xFF263A32),
-    onSecondaryContainer = Color(0xFFD3E8DC),
-    tertiary = Sand,
-    onTertiary = Color(0xFF3D2E00),
-    tertiaryContainer = Color(0xFF574419),
-    onTertiaryContainer = Color(0xFFFFE6AD),
-    background = Color(0xFF0E1412),
-    onBackground = Color(0xFFDEE5E0),
-    surface = Color(0xFF0E1412),
-    onSurface = Color(0xFFDEE5E0),
-    surfaceVariant = Color(0xFF26302C),
-    onSurfaceVariant = Color(0xFFB4C1BA),
-    surfaceContainerLowest = Color(0xFF090E0C),
-    surfaceContainerLow = Color(0xFF151C19),
-    surfaceContainer = Color(0xFF19211E),
-    surfaceContainerHigh = Color(0xFF212A26),
-    surfaceContainerHighest = Color(0xFF2B3530),
-    outline = Color(0xFF7F8D86),
-    outlineVariant = Color(0xFF36423D),
+    primary = Mint,
+    onPrimary = Night,
+    primaryContainer = Color(0xFF13362B),
+    onPrimaryContainer = Color(0xFF9BF7D3),
+    secondary = Color(0xFFC9D3E2),
+    onSecondary = Night,
+    secondaryContainer = Color(0xFF22304B),
+    onSecondaryContainer = Color(0xFFE6EDF7),
+    tertiary = Amber,
+    onTertiary = Color(0xFF3A2200),
+    tertiaryContainer = Color(0xFF573A12),
+    onTertiaryContainer = Color(0xFFFFDDB5),
+    background = Night,
+    onBackground = Paper,
+    surface = Night,
+    onSurface = Paper,
+    surfaceVariant = Color(0xFF1C2740),
+    onSurfaceVariant = Color(0xFFA9B5C8),
+    surfaceContainerLowest = Color(0xFF060A14),
+    surfaceContainerLow = Color(0xFF0D1424),
+    surfaceContainer = Navy,
+    surfaceContainerHigh = Color(0xFF18233B),
+    surfaceContainerHighest = Color(0xFF202D48),
+    outline = Color(0xFF8B98AD),
+    outlineVariant = Color(0xFF26324A),
 )
 
+/** Mint is too pale on a light background, so its dark green sibling takes its place. */
 private val Light = lightColorScheme(
-    primary = Color(0xFF1E6A45),
+    primary = Color(0xFF0B7A55),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFBFEBCF),
-    onPrimaryContainer = Color(0xFF053320),
-    secondary = Color(0xFF7A5A00),
+    primaryContainer = Color(0xFFBDF3DC),
+    onPrimaryContainer = Color(0xFF06382A),
+    secondary = Color(0xFF4A5568),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFDCE9E1),
-    onSecondaryContainer = Color(0xFF1B2B24),
-    tertiary = Color(0xFF7A5A00),
+    secondaryContainer = Color(0xFFD3E6E4),
+    onSecondaryContainer = Color(0xFF12302A),
+    tertiary = Color(0xFF8A4F00),
     onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFFFE6AD),
-    onTertiaryContainer = Color(0xFF3D2E00),
-    background = Color(0xFFF7FAF7),
-    onBackground = Color(0xFF171D1A),
-    surface = Color(0xFFF7FAF7),
-    onSurface = Color(0xFF171D1A),
-    surfaceVariant = Color(0xFFDCE5DF),
-    onSurfaceVariant = Color(0xFF414C46),
+    tertiaryContainer = Color(0xFFFFDDB5),
+    onTertiaryContainer = Color(0xFF3A2200),
+    background = Color(0xFFF8FAFC),
+    onBackground = Night,
+    surface = Color(0xFFF8FAFC),
+    onSurface = Night,
+    surfaceVariant = Color(0xFFDCE3ED),
+    onSurfaceVariant = Color(0xFF4A5568),
     surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color(0xFFF1F5F1),
-    surfaceContainer = Color(0xFFEBF0EC),
-    surfaceContainerHigh = Color(0xFFE5EBE6),
-    surfaceContainerHighest = Color(0xFFDFE6E1),
-    outline = Color(0xFF6F7C75),
-    outlineVariant = Color(0xFFC1CCC5),
+    surfaceContainerLow = Color(0xFFF3F6FA),
+    surfaceContainer = Color(0xFFEEF2F7),
+    surfaceContainerHigh = Color(0xFFEAEFF5),
+    surfaceContainerHighest = Color(0xFFE7ECF3),
+    outline = Color(0xFF6B778A),
+    outlineVariant = Color(0xFFC3CDDB),
 )
+
+private val Titles = FontFamily(Font(R.font.title, FontWeight.ExtraBold))
 
 private val Type = Typography().run {
-    copy(
-        headlineSmall = headlineSmall.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium),
-        titleLarge = titleLarge.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium),
-    )
+    fun TextStyle.asTitle() = copy(fontFamily = Titles, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.02).em)
+    copy(headlineSmall = headlineSmall.asTitle(), titleLarge = titleLarge.asTitle())
 }
 
 @Composable

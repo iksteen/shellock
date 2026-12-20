@@ -1,7 +1,11 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:strokeColor="#FF8FD6A8" android:strokeWidth="4" android:strokeLineCap="round" android:strokeLineJoin="round"
-        android:pathData="M28,66A26,26 0 0 1 80,66ZM24,66L84,66M31,54L39,50M77,54L69,50M44,42L40,50M64,42L68,50" />
-    <path android:strokeColor="#FFE9C46A" android:strokeWidth="4.5" android:strokeLineCap="round" android:strokeLineJoin="round"
-        android:pathData="M46,50L52,55L46,60M55,60L63,60" />
+    <!-- Drawn on 108 units, of which a launcher shows only the middle 72. -->
+    <group android:pivotX="54" android:pivotY="54" android:scaleX="0.6667" android:scaleY="0.6667">
+        <path android:strokeColor="@color/signal_mint" android:strokeWidth="7" android:strokeLineCap="round" android:pathData="M40,50V40a14,14 0 0 1 28,0V50" />
+        <path android:fillColor="@color/signal_mint" android:pathData="M37,48h34a9,9 0 0 1 9,9v22a9,9 0 0 1 -9,9h-34a9,9 0 0 1 -9,-9v-22a9,9 0 0 1 9,-9z" />
+        <path android:strokeColor="@color/deep_night" android:strokeWidth="4.5" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M39,61L47,68L39,75" />
+        <path android:fillColor="@color/deep_night" android:pathData="M54.25,71.5h11.5a2.25,2.25 0 0 1 0,4.5h-11.5a2.25,2.25 0 0 1 0,-4.5z" />
+    </group>
 </vector>

@@ -9,6 +9,7 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -300,11 +301,12 @@ internal fun webLink(target: String): String? {
 @Composable
 private fun LightStatusBarIcons() {
     val window = LocalActivity.current?.window ?: return
-    DisposableEffect(window) {
+    // Once more when the system switches, as that also sets the icons.
+    val dark = isSystemInDarkTheme()
+    DisposableEffect(window, dark) {
         val bars = WindowCompat.getInsetsController(window, window.decorView)
-        val before = bars.isAppearanceLightStatusBars
         bars.isAppearanceLightStatusBars = false
-        onDispose { bars.isAppearanceLightStatusBars = before }
+        onDispose { bars.isAppearanceLightStatusBars = !dark }
     }
 }
 

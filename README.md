@@ -1,5 +1,7 @@
 # Shellock
 
+![Shellock: a padlock with a terminal prompt on it](docs/logo.svg)
+
 Shellock is an Android terminal client for **SSH**, **mosh** and **telnet**. It is built for
 working in a real Unix shell from a touch keyboard, without being careless with your keys.
 

@@ -1,0 +1,9 @@
+<!-- The logo in one colour, for the status bar and themed launcher icons: the prompt is cut out. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="72" android:viewportHeight="72">
+    <group android:translateX="-18" android:translateY="-18">
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="7" android:strokeLineCap="round" android:pathData="M40,50V40a14,14 0 0 1 28,0V50" />
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+            android:pathData="M37,48h34a9,9 0 0 1 9,9v22a9,9 0 0 1 -9,9h-34a9,9 0 0 1 -9,-9v-22a9,9 0 0 1 9,-9zM40.48,59.31L48.48,66.31A2.25,2.25 0 0 1 48.48,69.69L40.48,76.69A2.25,2.25 0 0 1 37.52,73.31L43.58,68L37.52,62.69A2.25,2.25 0 0 1 40.48,59.31ZM54.25,71.5h11.5a2.25,2.25 0 0 1 0,4.5h-11.5a2.25,2.25 0 0 1 0,-4.5z" />
+    </group>
+</vector>

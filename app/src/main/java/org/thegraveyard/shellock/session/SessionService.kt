@@ -38,7 +38,7 @@ class SessionService : Service() {
     }
 
     private fun notification(active: List<TerminalSession>) = NotificationCompat.Builder(this, CHANNEL)
-        .setSmallIcon(R.drawable.ic_terminal)
+        .setSmallIcon(R.drawable.ic_shellock)
         .setContentTitle(resources.getQuantityString(R.plurals.open_sessions, active.size, active.size))
         .setContentText(active.joinToString { it.title })
         .setOngoing(true)

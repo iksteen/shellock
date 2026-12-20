@@ -13,6 +13,10 @@ Adwaita Mono (app/src/main/res/font/terminal_symbols.ttf, a subset made by tools
   SIL Open Font License 1.1, see licenses/adwaita-mono-OFL.txt.
   https://gitlab.gnome.org/GNOME/adwaita-fonts
 
+JetBrains Mono (app/src/main/res/font/title.ttf, a subset made by tools/brand.py, and docs/logo.svg)
+  Copyright 2020 The JetBrains Mono Project Authors. SIL Open Font License 1.1, see licenses/jetbrains-mono-OFL.txt.
+  https://github.com/JetBrains/JetBrainsMono
+
 mosh-client-rs (rust/shellock-mosh)
   MIT OR Apache License 2.0.
   https://github.com/wandcs/mosh-client-rs

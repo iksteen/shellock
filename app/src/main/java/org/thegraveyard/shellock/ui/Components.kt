@@ -204,17 +204,18 @@ fun PasswordField(
     modifier: Modifier = Modifier,
     supporting: String? = null,
     error: Boolean = false,
+    enabled: Boolean = true,
     onDone: (() -> Unit)? = null,
 ) {
     var visible by remember { mutableStateOf(false) }
     OutlinedTextField(
-        value, onChange, modifier.fillMaxWidth(),
+        value, onChange, modifier.fillMaxWidth(), enabled,
         label = { Text(label) },
         supportingText = supporting?.let { { Text(it) } },
         isError = error,
         singleLine = true,
         visualTransformation = if (visible) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
-        trailingIcon = { TextButton({ visible = !visible }) { Text(if (visible) "Hide" else "Show") } },
+        trailingIcon = { TextButton({ visible = !visible }, enabled = enabled) { Text(if (visible) "Hide" else "Show") } },
         keyboardOptions = KeyboardOptions(
             KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = imeAction(onDone),
         ),

@@ -3,7 +3,9 @@
 mod common;
 
 use common::{keygen, path};
-use shellock_core::keys::{KeyError, KeySpec, export_key, generate_key, import_key};
+use shellock_core::keys::{
+    KeyError, KeySpec, export_key, generate_key, import_key, key_needs_passphrase,
+};
 use tempfile::TempDir;
 
 const SPECS: [(KeySpec, &str); 6] = [
@@ -100,6 +102,8 @@ fn imports_keys_made_by_openssh_in_every_format() {
             let contents = std::fs::read_to_string(&file).unwrap();
             // As pasted on a phone.
             let contents = format!("  \n{}", contents.replace('\n', "\r\n")).into_bytes();
+            let needs_passphrase = key_needs_passphrase(contents.clone());
+            assert_eq!(needs_passphrase, !passphrase.is_empty(), "{name}");
             if *name == "ecdsa-pem" && !passphrase.is_empty() {
                 let error = import_key(contents, Some(passphrase.to_owned())).err();
                 assert_eq!(error, Some(KeyError::UnsupportedProtection));
@@ -119,6 +123,14 @@ fn imports_keys_made_by_openssh_in_every_format() {
 }
 
 #[test]
+fn recognizes_protected_putty_keys() {
+    for (cipher, protected) in [("none", false), ("aes256-cbc", true)] {
+        let key = format!("PuTTY-User-Key-File-3: ssh-ed25519\r\nEncryption: {cipher}\r\n");
+        assert_eq!(key_needs_passphrase(key.into_bytes()), protected);
+    }
+}
+
+#[test]
 fn rejects_weak_unsupported_and_damaged_keys() {
     let directory = TempDir::new().unwrap();
     let file = path(directory.path(), "weak");
@@ -132,6 +144,9 @@ fn rejects_weak_unsupported_and_damaged_keys() {
     assert_eq!(import(public), Some(KeyError::UnknownFormat));
     assert_eq!(import(b"hello".to_vec()), Some(KeyError::UnknownFormat));
     assert_eq!(import(vec![0xff; 40]), Some(KeyError::UnknownFormat));
+    for text in [&b""[..], b"hello", &[0xff; 40]] {
+        assert!(!key_needs_passphrase(text.to_vec()));
+    }
 
     let weak = generate_key(KeySpec::Rsa { bits: 2048 }).err();
     assert_eq!(weak, Some(KeyError::TooWeak { bits: 2048 }));

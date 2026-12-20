@@ -138,13 +138,9 @@ fn needs_passphrase(text: &str) -> bool {
         })
 }
 
-/// Reads an OpenSSH, PEM, PKCS#8 or PuTTY private key.
-#[uniffi::export]
-pub fn import_key(data: Vec<u8>, passphrase: Option<String>) -> Result<KeyMaterial, KeyError> {
+/// The text of a key file, the way the key reader wants it.
+fn key_text(data: Vec<u8>) -> Result<Zeroizing<String>, KeyError> {
     let data = Zeroizing::new(data);
-    let passphrase = passphrase
-        .filter(|text| !text.is_empty())
-        .map(Zeroizing::new);
     let text = std::str::from_utf8(&data)
         .map_err(|_| KeyError::UnknownFormat)?
         .trim_start_matches('\u{feff}')
@@ -154,7 +150,22 @@ pub fn import_key(data: Vec<u8>, passphrase: Option<String>) -> Result<KeyMateri
     if !text.contains("PRIVATE KEY") && !text.starts_with("PuTTY-User-Key-File-") {
         return Err(KeyError::UnknownFormat);
     }
+    Ok(text)
+}
 
+/// Whether importing this key takes a passphrase. Quick, and false for anything that is not a key.
+#[uniffi::export]
+pub fn key_needs_passphrase(data: Vec<u8>) -> bool {
+    key_text(data).is_ok_and(|text| needs_passphrase(&text))
+}
+
+/// Reads an OpenSSH, PEM, PKCS#8 or PuTTY private key.
+#[uniffi::export]
+pub fn import_key(data: Vec<u8>, passphrase: Option<String>) -> Result<KeyMaterial, KeyError> {
+    let text = key_text(data)?;
+    let passphrase = passphrase
+        .filter(|text| !text.is_empty())
+        .map(Zeroizing::new);
     let encrypted = needs_passphrase(&text);
     // The pre-PKCS#8 OpenSSL scheme, which the key reader only knows for RSA and AES-128.
     if text.contains("Proc-Type: 4,ENCRYPTED")

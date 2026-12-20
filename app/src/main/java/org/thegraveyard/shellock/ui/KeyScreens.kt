@@ -50,6 +50,7 @@ import org.thegraveyard.shellock.core.KeySpec
 import org.thegraveyard.shellock.core.exportKey
 import org.thegraveyard.shellock.core.generateKey
 import org.thegraveyard.shellock.core.importKey
+import org.thegraveyard.shellock.core.keyNeedsPassphrase
 import org.thegraveyard.shellock.data.SshKey
 import org.thegraveyard.shellock.data.keyComment
 import org.thegraveyard.shellock.vault.Secret
@@ -171,15 +172,16 @@ private fun ImportKey(onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf("") }
     var text by remember { mutableStateOf("") }
-    var passphrase by remember { mutableStateOf<String?>(null) }
-    var wrong by remember { mutableStateOf(false) }
+    val isProtected = remember(text) { keyNeedsPassphrase(text.toByteArray()) }
+    var passphrase by remember(isProtected) { mutableStateOf("") }
+    var passphraseError by remember(text) { mutableStateOf<String?>(null) }
     var alwaysAsk by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launchReporting(messages) {
                 text = withContext(Dispatchers.IO) { readKeyFile(context, uri) }
-                passphrase = null
+                passphrase = ""
             }
         }
     }
@@ -188,28 +190,25 @@ private fun ImportKey(onDone: () -> Unit) {
     OutlinedButton({ picker.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth()) { Text("Choose a file") }
     CodeField(
         text,
-        {
-            text = it
-            passphrase = null
-        },
+        { text = it },
         "Or paste the private key",
         Modifier.heightIn(min = 140.dp, max = 260.dp),
         placeholder = "-----BEGIN OPENSSH PRIVATE KEY-----",
         keyboard = androidx.compose.ui.text.input.KeyboardType.Password,
         singleLine = false,
     )
-    passphrase?.let {
-        PasswordField(
-            it,
-            { new ->
-                passphrase = new
-                wrong = false
-            },
-            "Passphrase",
-            supporting = if (wrong) "That passphrase is not correct" else "This key is protected with a passphrase",
-            error = wrong,
-        )
-    }
+    PasswordField(
+        passphrase,
+        {
+            passphrase = it
+            passphraseError = null
+        },
+        "Passphrase",
+        supporting = passphraseError
+            ?: if (isProtected) "This key is protected with a passphrase" else "Only for a key that is protected with one",
+        error = passphraseError != null,
+        enabled = isProtected,
+    )
     NameField(name, { name = it }, "Name (optional)")
     AskEveryTime(alwaysAsk) { alwaysAsk = it }
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -222,9 +221,9 @@ private fun ImportKey(onDone: () -> Unit) {
                 container.saveKey(name, material, alwaysAsk)
                 onDone()
             } catch (_: KeyException.PassphraseRequired) {
-                passphrase = ""
+                passphraseError = "Enter the passphrase of this key"
             } catch (_: KeyException.WrongPassphrase) {
-                wrong = true
+                passphraseError = "That passphrase is not correct"
             } finally {
                 busy = false
             }

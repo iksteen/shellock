@@ -97,6 +97,9 @@ private fun TerminalSession.press(action: KeyAction, modifiers: StickyModifiers)
             return
         }
 
+        // The bar opens it itself.
+        KeyAction.Keypad -> return
+
         is KeyAction.Special ->
             emulator.dispatchKey(active or mask(action.ctrl, action.alt, action.shift), action.key.code)
 

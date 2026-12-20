@@ -3,16 +3,19 @@ package org.thegraveyard.shellock.keybar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,7 +43,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionOnScreen
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -62,6 +68,7 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import org.thegraveyard.shellock.R
 import org.thegraveyard.shellock.ui.AppIcon
 
@@ -101,6 +108,12 @@ private fun Key(key: BarKey, modifiers: StickyModifiers, onAction: (KeyAction) -
     val popup = remember(key) { AlternatesState(key.alternates.size) }
     var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val sticky = (key.action as? KeyAction.Sticky)?.let { modifiers.state(it.key) } ?: StickyState.OFF
+    val keypad = key.action == KeyAction.Keypad
+    val keypadOpen = keypad && KeypadState.open
+    val act by rememberUpdatedState { action: KeyAction ->
+        if (action == KeyAction.Keypad) KeypadState.open = !KeypadState.open else currentOnAction(action)
+    }
+    val lit = sticky == StickyState.LOCKED || keypadOpen
 
     Box(
         Modifier
@@ -110,7 +123,7 @@ private fun Key(key: BarKey, modifiers: StickyModifiers, onAction: (KeyAction) -
             .clip(RoundedCornerShape(8.dp))
             .background(
                 when {
-                    sticky == StickyState.LOCKED -> MaterialTheme.colorScheme.primary
+                    lit -> MaterialTheme.colorScheme.primary
                     sticky == StickyState.ONCE -> MaterialTheme.colorScheme.primaryContainer
                     pressed -> MaterialTheme.colorScheme.surfaceContainerHighest
                     else -> MaterialTheme.colorScheme.surfaceContainerHigh
@@ -125,7 +138,7 @@ private fun Key(key: BarKey, modifiers: StickyModifiers, onAction: (KeyAction) -
                         when (awaitPress(viewConfiguration.longPressTimeoutMillis)) {
                             Press.TAP -> {
                                 haptics.performHapticFeedback(HapticFeedbackType.KeyboardTap)
-                                currentOnAction(key.action)
+                                act(key.action)
                             }
 
                             Press.LONG -> when {
@@ -133,15 +146,15 @@ private fun Key(key: BarKey, modifiers: StickyModifiers, onAction: (KeyAction) -
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     popup.open()
                                     val index = awaitAlternate(popup, down.position) { coordinates?.localToScreen(it) }
-                                    if (index != null) currentOnAction(key.alternates[index])
+                                    if (index != null) act(key.alternates[index])
                                 }
 
                                 key.repeats -> {
-                                    do currentOnAction(key.action) while (awaitPress(REPEAT_MILLIS) == Press.LONG)
+                                    do act(key.action) while (awaitPress(REPEAT_MILLIS) == Press.LONG)
                                 }
 
                                 // Held without a special meaning: still a tap.
-                                else -> if (waitForUpOrCancellation() != null) currentOnAction(key.action)
+                                else -> if (waitForUpOrCancellation() != null) act(key.action)
                             }
 
                             Press.CANCELLED -> {}
@@ -156,11 +169,14 @@ private fun Key(key: BarKey, modifiers: StickyModifiers, onAction: (KeyAction) -
                 role = Role.Button
                 contentDescription = key.label
                 if (key.action is KeyAction.Sticky) stateDescription = sticky.name.lowercase()
+                if (keypad) stateDescription = if (keypadOpen) "open" else "closed"
                 onClick {
-                    currentOnAction(key.action)
+                    act(key.action)
                     true
                 }
-                customActions = key.alternates.map {
+                // The keypad's keys too, as its popup is out of reach of a screen reader.
+                val keypadKeys = if (keypad) KeypadLayout.flatten().filterNotNull().map { KeyAction.Special(it) } else emptyList()
+                customActions = (key.alternates + keypadKeys).map {
                     CustomAccessibilityAction(it.label) {
                         currentOnAction(it)
                         true
@@ -172,12 +188,13 @@ private fun Key(key: BarKey, modifiers: StickyModifiers, onAction: (KeyAction) -
         Text(
             key.label,
             Modifier.padding(horizontal = 10.dp),
-            color = if (sticky == StickyState.LOCKED) MaterialTheme.colorScheme.onPrimary else LocalContentColor.current,
+            color = if (lit) MaterialTheme.colorScheme.onPrimary else LocalContentColor.current,
             fontFamily = FontFamily.Monospace,
             fontSize = 14.sp,
             maxLines = 1,
         )
         if (popup.isOpen) Alternates(key.alternates, popup)
+        if (keypadOpen) Keypad(currentOnAction)
     }
 }
 
@@ -294,5 +311,171 @@ private fun Alternates(actions: List<KeyAction>, state: AlternatesState) {
                 }
             }
         }
+    }
+}
+
+/** Whether the keypad is open, and where it was moved to from its place above its key. Kept while the app runs. */
+private object KeypadState {
+    var open by mutableStateOf(false)
+    var offset by mutableStateOf(Offset.Zero)
+}
+
+/** The offsets that keep the keypad inside the free area, as of its last placement. */
+private class KeypadLimits {
+    var offsets = Rect.Zero
+}
+
+/**
+ * Above its key, moved by [offset], within [area]: the window without its bars and the keyboard.
+ * The window size is not taken from Compose's popup, whose idea of it may leave out those parts.
+ * It never goes lower than its key, so that it cannot cover the key bar and the key that closes it.
+ */
+private class KeypadPlacement(private val offset: Offset, private val area: IntRect, private val limits: KeypadLimits) : PopupPositionProvider {
+    override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
+        val x = anchorBounds.center.x - popupContentSize.width / 2f
+        val y = anchorBounds.top - popupContentSize.height.toFloat()
+        val maxX = (area.right - popupContentSize.width).coerceAtLeast(area.left)
+        val maxY = (minOf(area.bottom, anchorBounds.top) - popupContentSize.height).coerceAtLeast(area.top)
+        limits.offsets = Rect(area.left - x, area.top - y, maxX - x, maxY - y)
+        return IntOffset((x + offset.x).roundToInt().coerceIn(area.left, maxX), (y + offset.y).roundToInt().coerceIn(area.top, maxY))
+    }
+}
+
+/**
+ * Open until its key is tapped again. Touches around it reach the terminal and the keyboard: it
+ * cannot take focus, or the keyboard would disappear. Its centre moves it, and a double tap
+ * there puts it back above its key.
+ */
+@Composable
+private fun Keypad(onAction: (KeyAction) -> Unit) {
+    val limits = remember { KeypadLimits() }
+    val density = LocalDensity.current
+    val direction = LocalLayoutDirection.current
+    val window = LocalWindowInfo.current.containerSize
+    val safe = WindowInsets.safeDrawing
+    val area = IntRect(
+        safe.getLeft(density, direction),
+        safe.getTop(density),
+        window.width - safe.getRight(density, direction),
+        window.height - safe.getBottom(density),
+    )
+    val placement = remember(KeypadState.offset, area) { KeypadPlacement(KeypadState.offset, area, limits) }
+    Popup(placement, properties = PopupProperties(focusable = false, dismissOnClickOutside = false, clippingEnabled = false)) {
+        Surface(
+            Modifier.padding(6.dp),
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            shadowElevation = 6.dp,
+        ) {
+            Column(Modifier.padding(4.dp), Arrangement.spacedBy(4.dp)) {
+                KeypadLayout.forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        row.forEach { if (it == null) KeypadHandle(limits) else KeypadKey(it, onAction) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Drags the keypad. Measured on the screen, because the popup moves along under the finger.
+ * Stops at the edges, so that dragging back moves it at once.
+ */
+@Composable
+private fun KeypadHandle(limits: KeypadLimits) {
+    val haptics = LocalHapticFeedback.current
+    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    Box(
+        Modifier
+            .size(KeypadKeyWidth, KeypadKeyHeight)
+            .onGloballyPositioned { coordinates = it }
+            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { KeypadState.offset = Offset.Zero }) }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    val from = coordinates?.localToScreen(down.position) ?: return@awaitEachGesture
+                    val start = KeypadState.offset
+                    var dragging = false
+                    while (true) {
+                        val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        val moved = (coordinates?.localToScreen(change.position) ?: break) - from
+                        if (!dragging && moved.getDistance() > viewConfiguration.touchSlop) {
+                            dragging = true
+                            haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                        }
+                        if (dragging) {
+                            change.consume()
+                            val allowed = limits.offsets
+                            val next = start + moved
+                            KeypadState.offset = Offset(next.x.coerceIn(allowed.left, allowed.right), next.y.coerceIn(allowed.top, allowed.bottom))
+                        }
+                    }
+                }
+            }
+            .clearAndSetSemantics { },
+        Alignment.Center,
+    ) {
+        Text("✥", color = LocalContentColor.current.copy(alpha = 0.45f), fontSize = 18.sp)
+    }
+}
+
+private val KeypadKeyWidth = 60.dp
+private val KeypadKeyHeight = 48.dp
+
+/** Types on release; the arrows and page keys repeat while held. Sliding off cancels. */
+@Composable
+private fun KeypadKey(key: SpecialKey, onAction: (KeyAction) -> Unit) {
+    val haptics = LocalHapticFeedback.current
+    val currentOnAction by rememberUpdatedState(onAction)
+    var pressed by remember { mutableStateOf(false) }
+    val action = KeyAction.Special(key)
+    Box(
+        Modifier
+            .size(KeypadKeyWidth, KeypadKeyHeight)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (pressed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow)
+            .pointerInput(key) {
+                awaitEachGesture {
+                    awaitFirstDown()
+                    pressed = true
+                    try {
+                        when (awaitPress(viewConfiguration.longPressTimeoutMillis)) {
+                            Press.TAP -> {
+                                haptics.performHapticFeedback(HapticFeedbackType.KeyboardTap)
+                                currentOnAction(action)
+                            }
+
+                            Press.LONG -> if (key.repeats) {
+                                do currentOnAction(action) while (awaitPress(REPEAT_MILLIS) == Press.LONG)
+                            } else if (waitForUpOrCancellation() != null) {
+                                currentOnAction(action)
+                            }
+
+                            Press.CANCELLED -> {}
+                        }
+                    } finally {
+                        pressed = false
+                    }
+                }
+            }
+            .clearAndSetSemantics {
+                role = Role.Button
+                contentDescription = key.label
+                onClick {
+                    currentOnAction(action)
+                    true
+                }
+            },
+        Alignment.Center,
+    ) {
+        Text(
+            key.label,
+            color = if (pressed) MaterialTheme.colorScheme.onPrimary else LocalContentColor.current,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 15.sp,
+            maxLines = 1,
+        )
     }
 }

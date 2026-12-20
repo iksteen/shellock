@@ -161,7 +161,7 @@ private fun BarKeyDialog(key: BarKey?, onDismiss: () -> Unit, onDelete: () -> Un
         AlertDialog(
             onDismissRequest = { editingAlternate = null },
             title = { Text("Long press") },
-            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { ActionEditor(alternate) { alternate = it } } },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { ActionEditor(alternate, inLongPress = true) { alternate = it } } },
             confirmButton = {
                 TextButton({
                     alternates = alternates.take(index) + alternate + alternates.drop(index + 1)
@@ -177,7 +177,7 @@ private val KeyAction.isComplete
     get() = when (this) {
         is KeyAction.Text -> text.isNotEmpty()
         is KeyAction.Combo -> char.codePointCount(0, char.length) == 1 && (ctrl || alt)
-        is KeyAction.Special, is KeyAction.Sticky -> true
+        is KeyAction.Special, is KeyAction.Sticky, KeyAction.Keypad -> true
     }
 
 private enum class ActionKind(val label: String, val default: KeyAction) {
@@ -185,6 +185,7 @@ private enum class ActionKind(val label: String, val default: KeyAction) {
     SPECIAL("Key", KeyAction.Special(SpecialKey.ESCAPE)),
     COMBO("Combination", KeyAction.Combo("c")),
     STICKY("Modifier", KeyAction.Sticky(StickyKey.CTRL)),
+    KEYPAD("Keypad", KeyAction.Keypad),
 }
 
 private val KeyAction.kind
@@ -193,11 +194,14 @@ private val KeyAction.kind
         is KeyAction.Special -> ActionKind.SPECIAL
         is KeyAction.Combo -> ActionKind.COMBO
         is KeyAction.Sticky -> ActionKind.STICKY
+        KeyAction.Keypad -> ActionKind.KEYPAD
     }
 
 @Composable
-private fun ActionEditor(action: KeyAction, onChange: (KeyAction) -> Unit) {
-    Choice("Type", ActionKind.entries, action.kind, { if (it != action.kind) onChange(it.default) }) { it.label }
+private fun ActionEditor(action: KeyAction, inLongPress: Boolean = false, onChange: (KeyAction) -> Unit) {
+    // A keypad opens with a tap, so it cannot be picked from a long press.
+    val kinds = if (inLongPress) ActionKind.entries - ActionKind.KEYPAD else ActionKind.entries
+    Choice("Type", kinds, action.kind, { if (it != action.kind) onChange(it.default) }) { it.label }
     when (action) {
         is KeyAction.Text -> CodeField(action.text, { onChange(KeyAction.Text(it)) }, "Symbol or text")
 
@@ -219,6 +223,8 @@ private fun ActionEditor(action: KeyAction, onChange: (KeyAction) -> Unit) {
         }
 
         is KeyAction.Sticky -> Choice("Modifier", StickyKey.entries, action.key, { onChange(KeyAction.Sticky(it)) }) { it.label }
+
+        KeyAction.Keypad -> Hint("Tap it to open or close a pad with the arrows, Home, End, PgUp and PgDn. Drag its centre to move it, and double-tap there to put it back.")
     }
 }
 

@@ -39,9 +39,12 @@ working in a real Unix shell from a touch keyboard, without being careless with 
 
 ### Terminal
 - A **key bar** between terminal and keyboard: a keyboard toggle, a scrollable row of keys
-  (Esc, Tab, Ctrl, Alt, `~`, arrows, PgUp/PgDn, Home/End) and a button for the session manager.
+  (Esc, Tab, Ctrl, Alt, `~` and a keypad) and a button for the session manager.
 - The row is fully customizable. **Long-press** a key for more symbols, like accented letters on
   the Android keyboard.
+- The **keypad** key (✥) opens and closes a pad with the arrows, Home/End and PgUp/PgDn, laid out as
+  on a numeric keypad. You can keep typing while it is open, and the arrows repeat while held. Drag
+  its centre to move it; a double tap there puts it back.
 - **Copying from a server**: programs such as slosh and `tmux` can put text on your clipboard if you
   allow it, for all connections or for some. It is off by default, works only for the terminal on
   screen, and never lets a server read your clipboard. Mosh passes on up to 12 kB at a time.

@@ -75,7 +75,21 @@ sealed interface KeyAction {
     data class Sticky(val key: StickyKey) : KeyAction {
         override val label get() = key.label
     }
+
+    /** Opens and closes [KeypadLayout] above the bar. */
+    @Serializable
+    @SerialName("keypad")
+    data object Keypad : KeyAction {
+        override val label get() = "✥"
+    }
 }
+
+/** The keys of [KeyAction.Keypad], laid out as on a numeric keypad. Null is the handle that moves it. */
+val KeypadLayout: List<List<SpecialKey?>> = listOf(
+    listOf(SpecialKey.HOME, SpecialKey.UP, SpecialKey.PAGE_UP),
+    listOf(SpecialKey.LEFT, null, SpecialKey.RIGHT),
+    listOf(SpecialKey.END, SpecialKey.DOWN, SpecialKey.PAGE_DOWN),
+)
 
 private fun prefix(ctrl: Boolean, alt: Boolean) = (if (ctrl) "^" else "") + if (alt) "M-" else ""
 
@@ -108,14 +122,8 @@ val DefaultKeyBar: List<BarKey> = listOf(
     BarKey(KeyAction.Sticky(StickyKey.CTRL), alternates = combos("cdzrlwua")),
     BarKey(KeyAction.Sticky(StickyKey.ALT), alternates = listOf("b", "f", "d", ".").map { KeyAction.Combo(it, ctrl = false, alt = true) }),
     BarKey(KeyAction.Text("~"), alternates = texts("`", "|", "\\", "/", "-", "_")),
-    special(SpecialKey.LEFT),
-    special(SpecialKey.DOWN),
-    special(SpecialKey.UP),
-    special(SpecialKey.RIGHT),
-    special(SpecialKey.PAGE_UP),
-    special(SpecialKey.PAGE_DOWN),
-    special(SpecialKey.HOME),
-    special(SpecialKey.END),
+    // The arrows, Home, End, PgUp and PgDn. They can still be added as keys of their own.
+    BarKey(KeyAction.Keypad),
 )
 
 private val json = Json { ignoreUnknownKeys = true }

@@ -252,15 +252,20 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
         )
     }
     if (leaving) {
+        fun keepRunning() {
+            leaving = false
+            navigation.popBackStack()
+        }
         AlertDialog(
             onDismissRequest = { leaving = false },
-            title = { Text("Keep ${session.title} running?") },
+            title = {
+                // Back goes on leaving, with the choice that loses nothing. A tap outside returns to the terminal.
+                BackHandler { keepRunning() }
+                Text("Keep ${session.title} running?")
+            },
             text = { Text("It can stay connected in the background. Programs that run in it end when you disconnect.") },
             confirmButton = {
-                TextButton({
-                    leaving = false
-                    navigation.popBackStack()
-                }) { Text("Keep running") }
+                TextButton(::keepRunning) { Text("Keep running") }
             },
             dismissButton = {
                 TextButton({

@@ -83,7 +83,7 @@ All protocols expose one interface: connect, write, resize, close, and an event 
 - ECHO, SGA, BINARY, TTYPE and NAWS negotiation. Clear "not encrypted" marker. Optional per-connection auto-login that answers the login and password prompts; off by default. It stops at the first shell prompt, so that a password prompt of a program in the shell gets nothing.
 
 ### Background policy (SSH/telnet)
-- Leaving a session inside the app with "ask" shows *Keep running / Disconnect*. Android does not allow a dialog when you press Home, so there the session stays alive and the notification offers *Disconnect*.
+- Leaving a session inside the app with "ask" shows *Keep running / Disconnect*; going back once more means *Keep running*. Android does not allow a dialog when you press Home, so there the session stays alive and the notification offers *Disconnect*.
 - A `specialUse` foreground service runs only while an SSH/telnet session is open. Mosh never needs it. Publishing on Play requires justifying this service type.
 
 ### Local network permission

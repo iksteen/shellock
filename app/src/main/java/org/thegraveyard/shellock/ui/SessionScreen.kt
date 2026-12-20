@@ -127,7 +127,8 @@ fun SessionScreen(id: String, navigation: NavHostController) {
         // Everything about the view belongs to one session. Dark, to go with the terminal.
         key(id) { ShellockTheme(dark = true) { SessionView(session, navigation) } }
     } else if (restored) {
-        LaunchedEffect(Unit) { navigation.popBackStack() }
+        // Unless this screen is on its way out already.
+        LaunchedEffect(Unit) { if (navigation.shownSession == id) navigation.popBackStack() }
     }
 }
 
@@ -181,9 +182,19 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
                 BackgroundPolicy.KEEP -> {}
             }
         }
+        // Not a reason for the keyboard to return, where it would cover the next screen.
+        keyboardWanted = false
         navigation.popBackStack()
     }
     BackHandler { leave() }
+
+    /** Does not ask: going back and forth between sessions is a reason to keep them. */
+    fun switchTo(other: TerminalSession) {
+        val disconnect = !session.isMosh && !session.isClosed && container.sessions.policy(session) == BackgroundPolicy.DISCONNECT
+        navigation.showSession(other.id)
+        if (disconnect) container.sessions.close(session)
+    }
+
     // While connecting, the volume keys keep their usual meaning.
     if (session.established) VolumeKeys { up -> scope.launch { container.settings.update { it.withFontStep(up) } } }
 
@@ -241,8 +252,17 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
         SnackbarHost(LocalMessages.current, Modifier.align(Alignment.BottomCenter).safeDrawingPadding())
     }
 
-    // Leaving is not a reason for the keyboard to return, where it would cover the next screen.
-    if (sheet) SessionSheet(session, navigation, ::paste, onLeave = { keyboardWanted = false }) { sheet = false }
+    if (sheet) {
+        SessionSheet(
+            session, ::paste,
+            onSwitch = ::switchTo,
+            onLeave = ::leave,
+            onEdit = {
+                keyboardWanted = false
+                navigation.navigate(EditConnection(session.connection.id))
+            },
+        ) { sheet = false }
+    }
     link?.let { target ->
         // The text of a link can say something else than where it leads.
         AlertDialog(
@@ -398,8 +418,18 @@ private fun StatusStrip(session: TerminalSession) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SessionSheet(session: TerminalSession, navigation: NavHostController, onPaste: () -> Unit, onLeave: () -> Unit, onDismiss: () -> Unit) {
+private fun SessionSheet(
+    session: TerminalSession,
+    onPaste: () -> Unit,
+    onSwitch: (TerminalSession) -> Unit,
+    onLeave: () -> Unit,
+    onEdit: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     val container = LocalContainer.current
+    val messages = LocalMessages.current
+    val scope = rememberCoroutineScope()
+    val canSaveSessions by container.vault.canSealForLater.collectAsStateWithLifecycle(null)
     val sessions by container.sessions.sessions.collectAsStateWithLifecycle()
     val snippets by remember { container.database.snippets().all() }.collectAsStateWithLifecycle(emptyList())
     val mouse by session.emulator.mouseMode.collectAsStateWithLifecycle()
@@ -428,7 +458,7 @@ private fun SessionSheet(session: TerminalSession, navigation: NavHostController
                         it,
                         onClick = {
                             onDismiss()
-                            if (!selected) navigation.showSession(it.id)
+                            if (!selected) onSwitch(it)
                         },
                         onClose = {
                             container.sessions.close(it)
@@ -438,9 +468,8 @@ private fun SessionSheet(session: TerminalSession, navigation: NavHostController
                 }
             }
             action("New connection") {
-                onLeave()
                 onDismiss()
-                navigation.popBackStack(Home, false)
+                onLeave()
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
             SectionTitle(session.title, Modifier.padding(horizontal = 16.dp))
@@ -457,6 +486,14 @@ private fun SessionSheet(session: TerminalSession, navigation: NavHostController
                         }
                     }
                 }
+                if (session.isMosh && canSaveSessions == false) {
+                    action("Set up the vault", "To keep this session even if Android closes Shellock in the background") {
+                        scope.launchReporting(messages) {
+                            container.vault.unlock()
+                            onDismiss()
+                        }
+                    }
+                }
             } else {
                 action("Reconnect") {
                     container.sessions.reconnect(session)
@@ -464,9 +501,8 @@ private fun SessionSheet(session: TerminalSession, navigation: NavHostController
                 }
             }
             action("Edit this connection", "Changes apply the next time it connects") {
-                onLeave()
                 onDismiss()
-                navigation.navigate(EditConnection(session.connection.id))
+                onEdit()
             }
         }
     }

@@ -69,6 +69,27 @@ fn pauses_resumes_and_survives_the_loss_of_the_process() {
 }
 
 #[test]
+fn a_pause_while_starting_gives_a_snapshot_once_connected() {
+    let (server, key) = server();
+    let login = key_login(&key.private_key);
+    let session = Session::connect_mosh(server.config(), mosh_config(), login, SIZE, vec![]);
+    let mut client = Client::new(session);
+    client.accept_host_key();
+    assert!(client.session.suspend().is_none(), "nothing to save yet");
+    client.expect_connected();
+    // The app asks again on that event, also when it is still in the background.
+    let snapshot = client.session.suspend().expect("a snapshot");
+    std::mem::forget(client);
+    let mut client = Client::new(Session::restore_mosh(snapshot, mosh_config(), SIZE));
+    client.expect_connected();
+    client.type_line("exec env PS1='READY> ' /bin/sh -i");
+    client.type_line("echo AL''IVE");
+    client.wait_for("ALIVE");
+    client.type_line("exit");
+    assert_eq!(client.expect_closed().0, CloseReason::RemoteExit);
+}
+
+#[test]
 fn closing_ends_the_remote_server() {
     let (server, key) = server();
     let snippets = vec![PLAIN_SHELL.to_owned(), "echo \"<$PPID>\"\r".to_owned()];

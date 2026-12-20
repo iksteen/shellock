@@ -55,7 +55,14 @@ android {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
 
-    testOptions.unitTests.isIncludeAndroidResources = true
+    testOptions.unitTests {
+        isIncludeAndroidResources = true
+        all {
+            // Sessions have a real terminal, also on the host.
+            it.dependsOn(":termlib:cmakeBuildHost")
+            it.systemProperty("java.library.path", project(":termlib").layout.buildDirectory.dir("host-jni").get().asFile.path)
+        }
+    }
 }
 
 kotlin {

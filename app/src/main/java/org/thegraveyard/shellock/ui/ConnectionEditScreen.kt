@@ -61,21 +61,23 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
     val identities by remember { container.database.identities().all() }.collectAsStateWithLifecycle(emptyList())
     val keys by remember { container.database.keys().all() }.collectAsStateWithLifecycle(emptyList())
     val snippets by remember { container.database.snippets().all() }.collectAsStateWithLifecycle(emptyList())
-    val vaultKeys by remember { container.database.vault().keys() }.collectAsStateWithLifecycle(null)
+    val canSaveSessions by container.vault.canSealForLater.collectAsStateWithLifecycle(null)
 
     LaunchedEffect(id) {
         if (loaded != null) return@LaunchedEffect
         val stored = container.database.connections().get(id) ?: Connection()
-        loaded = stored
+        startup = container.database.connections().startupSnippets(id)
         form = stored
         port = stored.port.takeIf { it != stored.protocol.defaultPort }?.toString().orEmpty()
-        startup = container.database.connections().startupSnippets(id)
+        // Last, because it shows the form: what is saved must be complete.
+        loaded = stored
     }
     if (loaded == null) return
     if (password is PasswordEdit.Replace) SecureWindow()
 
     val portNumber = if (port.isBlank()) form.protocol.defaultPort else port.toIntOrNull()?.takeIf { it in 1..65535 }
-    val valid = form.host.isNotBlank() && portNumber != null && validPorts(form.moshPorts.orEmpty())
+    val moshPortsValid = validPorts(form.moshPorts.orEmpty())
+    val valid = form.host.isNotBlank() && portNumber != null && (moshPortsValid || form.protocol != Protocol.MOSH)
 
     fun save(connect: Boolean = false) {
         showErrors = true
@@ -94,7 +96,8 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
                 username = form.username?.trim()?.ifEmpty { null },
                 password = sealed,
                 moshServer = form.moshServer?.trim()?.ifEmpty { null },
-                moshPorts = form.moshPorts?.trim()?.ifEmpty { null },
+                // Only wrong when it cannot be seen either.
+                moshPorts = form.moshPorts?.trim()?.ifEmpty { null }?.takeIf { moshPortsValid },
             )
             val saved = container.database.connections().save(connection, startup.map(Snippet::id))
             if (connect) {
@@ -197,6 +200,9 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
             }
         }
         if (startup.isEmpty()) Hint("Snippets that are typed for you once the connection is open.")
+        if (form.protocol == Protocol.TELNET) {
+            Hint("With telnet only the prompt shows that the login is over: they wait for a line that ends with $, #, % or >. After any other prompt, run them from the session menu.")
+        }
         if (snippets.isNotEmpty()) {
             Choice("Add a snippet", listOf(null) + snippets, null, { if (it != null) startup = startup + it }) { it?.name ?: "Choose…" }
         }
@@ -205,8 +211,8 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
         if (form.protocol == Protocol.MOSH) {
             SectionTitle("Mosh")
             Hint("Mosh pauses when Shellock goes to the background and continues when you return.")
-            if (vaultKeys?.isEmpty() == true) {
-                Hint("To also continue after Android has closed Shellock, the session has to be saved in the vault, which does not exist yet.")
+            if (canSaveSessions == false) {
+                Hint("To also continue after Android has closed Shellock, the session has to be saved in the vault, which is not set up for that yet.")
                 TextButton({ scope.launchReporting(messages) { container.vault.unlock() } }) { Text("Set up the vault") }
             }
             CodeField(
@@ -216,7 +222,7 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
             CodeField(
                 form.moshPorts.orEmpty(), { form = form.copy(moshPorts = it) }, "UDP ports",
                 placeholder = "60000:61000", supporting = "One port, or a range such as 60000:60010",
-                error = !validPorts(form.moshPorts.orEmpty()),
+                error = !moshPortsValid,
             )
             Choice(
                 "Show typed text immediately", Echo.entries, form.moshEcho, { form = form.copy(moshEcho = it) },

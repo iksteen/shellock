@@ -52,6 +52,7 @@ class SessionManager(
     private val gateway: ActivityGateway,
     private val snapshots: SnapshotStore,
     private val scope: CoroutineScope,
+    private val connector: Connector = Connector(),
 ) {
     private val _sessions = MutableStateFlow<List<TerminalSession>>(emptyList())
     val sessions: StateFlow<List<TerminalSession>> = _sessions.asStateFlow()
@@ -68,24 +69,37 @@ class SessionManager(
 
     init {
         scope.launch {
-            val left = snapshots.list().mapNotNull { info ->
-                // Not without its connection: that holds the mosh options.
-                val connection = database.connections().get(info.connectionId)
-                if (connection == null) {
-                    snapshots.delete(info.id)
-                    return@mapNotNull null
-                }
-                TerminalSession(info.id, info.title, connection, scope, ::onEvent).apply {
-                    detached = true
-                    established = true
-                    state = SessionState.Paused
-                }
-            }
+            val left = snapshots.list().mapNotNull { restored(it) }
             _sessions.update { left + it }
             _restored.value = true
         }
         watchNetwork()
     }
+
+    /** Null if its connection is gone: that holds the mosh options. */
+    private suspend fun restored(info: SnapshotInfo): TerminalSession? {
+        val stored = database.connections().get(info.connectionId)
+        if (stored == null) {
+            // If that fails, it stays behind until the next start. Nothing can use it.
+            deleteSnapshot(info.id)
+            return null
+        }
+        // The session is still where it was, also when the connection now leads elsewhere.
+        val connection = stored.copy(protocol = Protocol.MOSH, host = info.host ?: stored.host, port = info.port ?: stored.port)
+        return TerminalSession(info.id, info.title, connection, scope, ::onEvent).apply {
+            detached = true
+            established = true
+            state = SessionState.Paused
+        }
+    }
+
+    /** The latest open session of a connection, unless that has been changed to lead elsewhere. */
+    fun openSession(connection: Connection) = sessions.value.findLast {
+        !it.isClosed && it.connection.id == connection.id && it.connection.leadsToSameAs(connection)
+    }
+
+    private fun Connection.leadsToSameAs(other: Connection) =
+        protocol == other.protocol && port == other.port && hostName(this) == hostName(other)
 
     fun find(id: String) = sessions.value.find { it.id == id }
 
@@ -115,11 +129,11 @@ class SessionManager(
     private fun connect(session: TerminalSession) = attempt(session) { connection, ssh, credentials ->
         val snippets = database.connections().startupSnippets(connection.id).map(Snippet::typed)
         when (connection.protocol) {
-            Protocol.SSH -> Session.connectSsh(ssh, credentials, session.size, snippets)
-            Protocol.MOSH -> Session.connectMosh(ssh, moshConfig(connection), credentials, session.size, snippets)
+            Protocol.SSH -> connector.ssh(ssh, credentials, session.size, snippets)
+            Protocol.MOSH -> connector.mosh(ssh, moshConfig(connection), credentials, session.size, snippets)
             Protocol.TELNET -> {
                 val telnet = TelnetConfig(connection.host, connection.port.toUShort(), connection.telnetAutoLogin)
-                Session.connectTelnet(telnet, credentials, session.size, snippets)
+                connector.telnet(telnet, credentials, session.size, snippets)
             }
         }
     }
@@ -165,7 +179,7 @@ class SessionManager(
     }
 
     fun retryInstallation(installation: KeyInstallation) = attempt(installation) { _, ssh, credentials ->
-        Session.installKey(ssh, credentials, installation.key.publicLine())
+        connector.installKey(ssh, credentials, installation.key.publicLine())
     }
 
     fun endInstallation() {
@@ -209,7 +223,9 @@ class SessionManager(
     private fun onEvent(session: ConnectionAttempt, event: SessionEvent) {
         when (event) {
             is SessionEvent.VerifyHostKey -> scope.launch {
+                val core = session.core
                 val known = database.knownHosts().forHost(hostName(session.connection), session.connection.port)
+                if (session.core !== core) return@launch
                 when (val verdict = judgeHostKey(known, event.key)) {
                     HostKeyVerdict.Trusted -> {
                         session.note("The server's key is the known one (${event.key.fingerprint})")
@@ -226,7 +242,11 @@ class SessionManager(
                 }
             }
 
-            is SessionEvent.Connected -> keepLearned(session)
+            is SessionEvent.Connected -> {
+                keepLearned(session)
+                // Paused while it was still starting, when there was nothing to save yet.
+                if (session is TerminalSession && session.isMosh) pauseIfLate()
+            }
 
             is SessionEvent.Closed -> SessionService.update(context, this)
 
@@ -236,16 +256,15 @@ class SessionManager(
 
     fun trustHostKey(session: ConnectionAttempt, question: Question.NewHostKey) {
         session.question = null
+        val core = session.core
         scope.launch {
             val key = question.key
             val host = KnownHost(hostName(session.connection), session.connection.port, key.algorithm, key.publicKey, key.fingerprint)
             // Another session may have asked the same question and been answered first.
-            when (val verdict = judgeHostKey(database.knownHosts().forHost(host.host, host.port), key)) {
-                HostKeyVerdict.Unknown -> {
-                    database.knownHosts().insert(host)
-                    session.answerHostKey(true)
-                }
-                HostKeyVerdict.Trusted -> session.answerHostKey(true)
+            val known = database.knownHosts().insertFirst(host)
+            if (session.core !== core) return@launch
+            when (val verdict = judgeHostKey(known, key)) {
+                HostKeyVerdict.Unknown, HostKeyVerdict.Trusted -> session.answerHostKey(true)
                 is HostKeyVerdict.Changed -> session.question = Question.ChangedHostKey(key, verdict.known)
             }
         }
@@ -299,7 +318,7 @@ class SessionManager(
         attempts.remove(session.id)?.cancel()
         _sessions.update { it - session }
         scope.launch {
-            lifecycle.withLock { deleteSnapshot(session) }
+            lifecycle.withLock { deleteSnapshot(session.id) }
             session.dispose()
             SessionService.update(context, this@SessionManager)
         }
@@ -349,17 +368,24 @@ class SessionManager(
                 null // Ended in the meantime.
             }
         }
-        if (session.state == SessionState.Connected) session.state = SessionState.Paused
-        if (snapshot != null) {
-            snapshots.write(SnapshotInfo(session.id, session.connection.id, session.title), snapshot)
-            snapshot.fill(0)
+        // Not if it ended in the meantime: then nothing would ever remove the snapshot.
+        if (session.core === core) {
+            if (session.state == SessionState.Connected) session.state = SessionState.Paused
+            if (snapshot != null) {
+                val connection = session.connection
+                val info = SnapshotInfo(session.id, connection.id, session.title, connection.host, connection.port)
+                snapshots.write(info, snapshot)
+            }
         }
+        snapshot?.fill(0)
     }
 
     private suspend fun resume(session: TerminalSession) {
         val core = session.core ?: return
         // First delete, then send: see SnapshotStore.
-        if (!deleteSnapshot(session)) {
+        val deleted = deleteSnapshot(session.id)
+        if (session.core !== core) return
+        if (!deleted) {
             session.disconnect()
             return
         }
@@ -367,8 +393,8 @@ class SessionManager(
         if (session.state == SessionState.Paused) session.state = SessionState.Connected
     }
 
-    private suspend fun deleteSnapshot(session: TerminalSession) = try {
-        snapshots.delete(session.id)
+    private suspend fun deleteSnapshot(id: String) = try {
+        snapshots.delete(id)
         true
     } catch (_: IOException) {
         false
@@ -396,7 +422,7 @@ class SessionManager(
                         return@withLock
                     }
                     session.state = SessionState.Connecting("Resuming…")
-                    session.attach(Session.restoreMosh(snapshot, moshConfig(session.connection), session.size))
+                    session.attach(connector.restoreMosh(snapshot, moshConfig(session.connection), session.size))
                     snapshot.fill(0)
                     pauseIfLate()
                 } catch (_: VaultException.Cancelled) {

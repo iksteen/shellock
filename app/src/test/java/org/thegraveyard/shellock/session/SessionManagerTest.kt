@@ -1,0 +1,381 @@
+package org.thegraveyard.shellock.session
+
+import android.content.Context
+import android.os.Looper
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.thegraveyard.shellock.ActivityGateway
+import org.thegraveyard.shellock.core.CloseReason
+import org.thegraveyard.shellock.core.Credentials
+import org.thegraveyard.shellock.core.HostKey
+import org.thegraveyard.shellock.core.MoshConfig
+import org.thegraveyard.shellock.core.NoHandle
+import org.thegraveyard.shellock.core.PromptField
+import org.thegraveyard.shellock.core.PromptKind
+import org.thegraveyard.shellock.core.Session
+import org.thegraveyard.shellock.core.SessionEvent
+import org.thegraveyard.shellock.core.SshConfig
+import org.thegraveyard.shellock.core.TerminalSize
+import org.thegraveyard.shellock.data.Connection
+import org.thegraveyard.shellock.data.Protocol
+import org.thegraveyard.shellock.data.SettingsStore
+import org.thegraveyard.shellock.data.ShellockDatabase
+import org.thegraveyard.shellock.data.SshKey
+import org.thegraveyard.shellock.vault.FakeDeviceKeys
+import org.thegraveyard.shellock.vault.Secret
+import org.thegraveyard.shellock.vault.Vault
+
+/** Like the real one it may not be used after it was closed. */
+private class FakeSession(private val directory: File) : Session(NoHandle) {
+    private val events = LinkedBlockingQueue<SessionEvent>()
+    val finished = CountDownLatch(1)
+    val closes = AtomicInteger()
+    val hostKeyAnswers = mutableListOf<Boolean>()
+    val typed = mutableListOf<String>()
+    var active = false
+    var suspended = false
+
+    fun emit(event: SessionEvent) {
+        if (event is SessionEvent.Connected) active = true
+        events.put(event)
+    }
+
+    fun end() = emit(SessionEvent.Closed(CloseReason.REMOTE_EXIT, ""))
+
+    private fun use() = check(closes.get() == 0) { "Session object has already been destroyed" }
+
+    override fun nextEvent(): SessionEvent? {
+        use()
+        if (finished.count == 0L) return null
+        return events.take().also { if (it is SessionEvent.Closed) finished.countDown() }
+    }
+
+    override fun suspend(): ByteArray? {
+        use()
+        suspended = true
+        return "snapshot".toByteArray().takeIf { active }
+    }
+
+    override fun resume() {
+        use()
+        assertTrue("resumed before the snapshot was gone", directory.listFiles().orEmpty().isEmpty())
+        suspended = false
+    }
+
+    override fun write(data: ByteArray) {
+        use()
+        typed += data.decodeToString()
+    }
+
+    override fun resize(size: TerminalSize) = use()
+
+    override fun disconnect() = use()
+
+    override fun answerHostKey(accept: Boolean) {
+        use()
+        hostKeyAnswers += accept
+    }
+
+    override fun answerPrompt(answers: List<String>?) = use()
+
+    override fun answerKey(privateKey: ByteArray) = use()
+
+    override fun close() {
+        assertSame("closed on another thread", Looper.getMainLooper(), Looper.myLooper())
+        closes.incrementAndGet()
+    }
+}
+
+/** The test is the main thread: what is posted to it runs only inside [settle]. */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = android.app.Application::class)
+class SessionManagerTest {
+    @get:Rule
+    val folder = TemporaryFolder()
+
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val database = Room.inMemoryDatabaseBuilder(context, ShellockDatabase::class.java).build()
+    private val vault = Vault(database.vault(), FakeDeviceKeys(), { _, cipher -> cipher })
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val directory by lazy { folder.root.resolve("mosh").apply { mkdirs() } }
+    private val cores = mutableListOf<FakeSession>()
+    private val latest get() = cores.last()
+
+    private val connector = object : Connector() {
+        private fun start() = FakeSession(directory).also { cores += it }
+
+        override fun ssh(config: SshConfig, credentials: Credentials, size: TerminalSize, snippets: List<String>): Session = start()
+
+        override fun mosh(
+            ssh: SshConfig,
+            config: MoshConfig,
+            credentials: Credentials,
+            size: TerminalSize,
+            snippets: List<String>,
+        ): Session = start()
+
+        override fun restoreMosh(snapshot: ByteArray, config: MoshConfig, size: TerminalSize): Session = start()
+    }
+
+    private fun manager() = SessionManager(
+        context, database, vault, SettingsStore(context, scope), ActivityGateway(),
+        SnapshotStore(directory, vault), scope, connector,
+    ).also { manager -> settle { manager.restored.value } }
+
+    private fun settle(what: String = "", condition: () -> Boolean) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (true) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (condition()) return
+            check(System.nanoTime() < deadline) { "timed out $what" }
+            Thread.sleep(2)
+        }
+    }
+
+    /** For what should not happen. */
+    private fun settleFully() {
+        val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(200)
+        settle { System.nanoTime() > end }
+    }
+
+    private fun <T> run(block: suspend () -> T): T {
+        val result: Deferred<T> = scope.async { block() }
+        settle { result.isCompleted }
+        return result.getCompleted()
+    }
+
+    private fun connection(protocol: Protocol, host: String = "example.org"): Connection {
+        val connection = Connection(protocol = protocol, host = host, port = 22)
+        return connection.copy(id = run { database.connections().save(connection, emptyList()) })
+    }
+
+    private fun SessionManager.start(connection: Connection): TerminalSession {
+        val session = open(connection)
+        settle("connecting") { session.core != null }
+        return session
+    }
+
+    private fun TerminalSession.connected(): TerminalSession {
+        latest.emit(SessionEvent.Connected)
+        settle("connected") { established }
+        return this
+    }
+
+    private fun files() = directory.listFiles().orEmpty().filter { it.name.endsWith(".mosh") }
+
+    @After
+    fun close() {
+        directory.setWritable(true)
+        cores.filter { it.finished.count > 0 }.forEach(FakeSession::end)
+        settleFully()
+        scope.cancel()
+        database.close()
+    }
+
+    @Test
+    fun aSessionThatHasEndedCanStillBeUsedUntilThatIsKnown() {
+        val manager = manager()
+        manager.onForeground()
+        val session = manager.start(connection(Protocol.SSH)).connected()
+        val first = latest
+        first.end()
+        assertTrue(first.finished.await(5, TimeUnit.SECONDS))
+        Thread.sleep(100)
+        // The main thread has not heard about it yet.
+        session.write("x")
+        session.disconnect()
+        settle { session.isClosed && first.closes.get() == 1 }
+        assertNull(session.core)
+        session.write("y")
+        session.disconnect()
+    }
+
+    @Test
+    fun theEndOfAnOldAttemptDoesNotAffectTheNext() {
+        val manager = manager()
+        manager.onForeground()
+        val session = manager.start(connection(Protocol.SSH)).connected()
+        val first = latest
+        // As after closing the terminal: nobody waits for the old one.
+        session.dispose()
+        session.attach(FakeSession(directory).also { cores += it })
+        val second = latest
+        first.end()
+        settle { first.closes.get() == 1 }
+        assertSame(second, session.core)
+        assertFalse(session.isClosed)
+        assertEquals(0, second.closes.get())
+    }
+
+    @Test
+    fun aPauseWhileMoshStartsIsMadeUpForOnceItIsConnected() {
+        run { vault.unlock() }
+        val manager = manager()
+        manager.onForeground()
+        val session = manager.start(connection(Protocol.MOSH))
+        manager.onBackground()
+        settle { latest.suspended }
+        assertTrue(files().isEmpty())
+
+        latest.emit(SessionEvent.Connected)
+        settle("saving") { files().size == 1 && session.state == SessionState.Paused }
+
+        manager.onForeground()
+        settle("resuming") { !latest.suspended && session.state == SessionState.Connected }
+        assertTrue(files().isEmpty())
+    }
+
+    @Test
+    fun comingBackBeforeMoshIsConnectedLeavesNothingBehind() {
+        run { vault.unlock() }
+        val manager = manager()
+        manager.onForeground()
+        val session = manager.start(connection(Protocol.MOSH))
+        manager.onBackground()
+        manager.onForeground()
+        session.connected()
+        settleFully()
+        assertEquals(SessionState.Connected, session.state)
+        assertFalse(latest.suspended)
+        assertTrue(files().isEmpty())
+    }
+
+    /** The ID of a session that was paused and saved. */
+    private fun saved(connection: Connection): String {
+        val manager = manager()
+        manager.onForeground()
+        val session = manager.start(connection).connected()
+        manager.onBackground()
+        settle { files().size == 1 }
+        return session.id
+    }
+
+    @Test
+    fun aRestoredSessionStaysWhatItWasWhenItsConnectionIsEdited() {
+        run { vault.unlock() }
+        val connection = connection(Protocol.MOSH, "old.example.org")
+        val id = saved(connection)
+
+        // Another name changes nothing.
+        val renamed = connection.copy(name = "Renamed")
+        run { database.connections().save(renamed, emptyList()) }
+        assertEquals(id, manager().openSession(renamed)?.id)
+
+        for (edited in listOf(connection.copy(protocol = Protocol.SSH), connection.copy(host = "new.example.org"))) {
+            run { database.connections().save(edited, emptyList()) }
+            val manager = manager()
+            val session = manager.sessions.value.single()
+            assertTrue(session.isMosh)
+            assertEquals("old.example.org", session.connection.host)
+            // A shortcut to the connection must not lead to the old server.
+            assertNull(manager.openSession(edited))
+        }
+
+        // It can be continued, and is saved again when paused.
+        val manager = manager()
+        manager.onForeground()
+        val session = manager.sessions.value.single()
+        manager.reattach(session)
+        settle("reattaching") { session.core != null }
+        session.connected()
+        assertTrue(files().isEmpty())
+        manager.onBackground()
+        settle("saving again") { files().size == 1 }
+    }
+
+    @Test
+    fun aSnapshotThatCannotBeDeletedDoesNotKeepOthersFromBeingRestored() {
+        run { vault.unlock() }
+        val store = SnapshotStore(directory, vault)
+        val connection = connection(Protocol.MOSH)
+        run { store.write(SnapshotInfo("orphan", 999, "Gone", "example.org", 22), byteArrayOf(1)) }
+        run { store.write(SnapshotInfo("valid", connection.id, "Here", "example.org", 22), byteArrayOf(1)) }
+        directory.setWritable(false)
+        assertEquals(listOf("valid"), manager().sessions.value.map { it.id })
+        assertEquals(2, files().size)
+    }
+
+    @Test
+    fun twoSessionsCanTrustTheSameNewHostAtOnce() {
+        val manager = manager()
+        manager.onForeground()
+        val connection = connection(Protocol.SSH)
+        val key = HostKey("example.org", 22u, "ssh-ed25519", "SHA256:x", "ssh-ed25519 AAAA")
+        val sessions = List(2) { manager.start(connection) }
+        cores.forEach { it.emit(SessionEvent.VerifyHostKey(key)) }
+        settle { sessions.all { it.question is Question.NewHostKey } }
+        sessions.forEach { manager.trustHostKey(it, it.question as Question.NewHostKey) }
+        settle("answering") { cores.all { it.hostKeyAnswers == listOf(true) } }
+        assertEquals(1, run { database.knownHosts().forHost("example.org", 22) }.size)
+    }
+
+    private val loginQuestion = SessionEvent.Prompt(
+        PromptKind.Login(password = true, key = true), "Log in", "", null, listOf(PromptField("Password", false)),
+    )
+
+    private fun TerminalSession.nextQuestion(): Question {
+        question = null
+        latest.emit(loginQuestion)
+        settle("asking") { question != null }
+        return question!!
+    }
+
+    /** Logs in with a key and then a password. */
+    private fun login(keyAccepted: Boolean, savePassword: Boolean): Connection {
+        val sealed = run { vault.access { it.seal(Secret.PRIVATE_KEY, byteArrayOf(1)) } }
+        val id = run { database.keys().insert(SshKey(0, "Key", "ssh-ed25519", 256, "AAAA", "SHA256:$keyAccepted$savePassword", false, sealed)) }
+        val key = run { database.keys().get(id) }!!
+        val manager = manager()
+        manager.onForeground()
+        val connection = connection(Protocol.SSH)
+        val session = manager.start(connection)
+        val first = session.nextQuestion()
+        run { manager.answerKey(session, first, key, save = true) }
+        if (keyAccepted) latest.emit(SessionEvent.LoginStepAccepted)
+        val second = session.nextQuestion()
+        run { manager.answerPassword(session, second, "secret", savePassword) }
+        session.connected()
+        settleFully()
+        return run { database.connections().get(connection.id) }!!
+    }
+
+    @Test
+    fun whatTheServerAcceptedIsKeptWhenItWantsMore() {
+        val both = login(keyAccepted = true, savePassword = true)
+        assertNotNull(both.keyId)
+        assertNotNull(both.password)
+        val keyOnly = login(keyAccepted = true, savePassword = false)
+        assertNotNull(keyOnly.keyId)
+        assertNull(keyOnly.password)
+        val rejected = login(keyAccepted = false, savePassword = true)
+        assertNull(rejected.keyId)
+        assertNotNull(rejected.password)
+    }
+}

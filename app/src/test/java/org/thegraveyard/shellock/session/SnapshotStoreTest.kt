@@ -51,7 +51,7 @@ class SnapshotStoreTest {
     )
     private val directory by lazy { folder.root.resolve("mosh") }
     private val store by lazy { SnapshotStore(directory, vault) }
-    private val info = SnapshotInfo("one", 7, "my \"host\"\nline")
+    private val info = SnapshotInfo("one", 7, "my \"host\"\nline", "example.org", 2222)
     private val snapshot = "session key".toByteArray()
 
     @After
@@ -89,5 +89,16 @@ class SnapshotStoreTest {
         directory.resolve("three.mosh").writeText("garbage")
         assertEquals(listOf(info), store.list())
         assertFalse(directory.resolve("two.part").exists())
+    }
+
+    @Test
+    fun filesWithoutAServerCanStillBeOpened() = runTest {
+        // As written before the server was part of it.
+        val old = SnapshotInfo("old", 7, "title")
+        vault.unlock()
+        store.write(old, snapshot)
+        val header = directory.listFiles()!!.single().readText(Charsets.ISO_8859_1).substringBefore('\n')
+        assertEquals("""{"id":"old","connectionId":7,"title":"title"}""", header)
+        assertArrayEquals(snapshot, store.take("old"))
     }
 }

@@ -210,6 +210,15 @@ fn stock_1_4_0_session_works_over_ipv6_and_ignores_unknown_sequences() {
 
 /// The clipboard requests in the output until the screen shows `marker`.
 async fn copied_until(session: &mut Session, screen: &mut vt100::Parser, marker: &str) -> usize {
+    requests_until(session, screen, marker, b"\x1b]52;c;aGVsbG8=\x07").await
+}
+
+async fn requests_until(
+    session: &mut Session,
+    screen: &mut vt100::Parser,
+    marker: &str,
+    request: &[u8],
+) -> usize {
     let mut output = Vec::new();
     while !screen.screen().contents().contains(marker) {
         let chunk = tokio::time::timeout(Duration::from_secs(5), session.next_output())
@@ -219,7 +228,6 @@ async fn copied_until(session: &mut Session, screen: &mut vt100::Parser, marker:
         screen.process(&chunk);
         output.extend(chunk);
     }
-    let request = b"\x1b]52;c;aGVsbG8=\x07";
     output.windows(request.len()).filter(|bytes| *bytes == request).count()
 }
 
@@ -237,6 +245,20 @@ fn stock_1_4_0_copies_to_the_clipboard_once() {
         let copy = "printf '\\033]52;c;aGVsbG8=\\007'; echo COP''IED\n";
         session.send_input(copy.as_bytes().to_vec()).await.unwrap();
         assert_eq!(copied_until(&mut session, &mut screen, "COPIED").await, 1);
+
+        // A limit of mosh-server: the same text again is no change to it, so it sends nothing.
+        // Anything else is a change, also when it was copied before.
+        for (round, (text, expected)) in
+            [("aGVsbG8=", 0), ("d29ybGQ=", 1), ("aGVsbG8=", 1)].into_iter().enumerate()
+        {
+            let copy = format!("printf '\\033]52;c;{text}\\007'; echo ROU''ND{round}\n");
+            session.send_input(copy.into_bytes()).await.unwrap();
+            let request = format!("\x1b]52;c;{text}\x07");
+            let marker = format!("ROUND{round}");
+            let copied =
+                requests_until(&mut session, &mut screen, &marker, request.as_bytes()).await;
+            assert_eq!(copied, expected, "round {round}");
+        }
 
         // Repainting everything, or coming back, does not copy again.
         session.resize(100, 30).await.unwrap();

@@ -12,9 +12,18 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-/** The readable part of a stored snapshot. */
+/**
+ * The readable part of a stored snapshot. The server is that of the session, which may differ
+ * from where the connection leads since it was edited. Null in files of older versions.
+ */
 @Serializable
-data class SnapshotInfo(val id: String, val connectionId: Long, val title: String)
+data class SnapshotInfo(
+    val id: String,
+    val connectionId: Long,
+    val title: String,
+    val host: String? = null,
+    val port: Int? = null,
+)
 
 /**
  * Encrypted snapshots of paused mosh sessions.

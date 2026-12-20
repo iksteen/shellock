@@ -61,10 +61,12 @@ private enum class Tab(val label: String, val icon: Int) {
     SETTINGS("Settings", R.drawable.ic_settings),
 }
 
+val NavHostController.shownSession: String?
+    get() = currentBackStackEntry?.takeIf { it.destination.hasRoute<SessionRoute>() }?.toRoute<SessionRoute>()?.id
+
 /** Shows a session in place of any other, so that Back always leads to the overview. */
 fun NavHostController.showSession(id: String) {
-    val shown = currentBackStackEntry?.takeIf { it.destination.hasRoute<SessionRoute>() }?.toRoute<SessionRoute>()
-    if (shown?.id == id) return
+    if (shownSession == id) return
     navigate(SessionRoute(id)) {
         popUpTo<Home>()
         launchSingleTop = true
@@ -77,7 +79,7 @@ private suspend fun AppContainer.showConnection(id: Long, navigation: NavHostCon
     sessions.restored.first { it }
     val connection = database.connections().get(id) ?: return false
     sessions.endInstallation()
-    val session = sessions.sessions.value.findLast { it.connection.id == id && !it.isClosed } ?: sessions.open(connection)
+    val session = sessions.openSession(connection) ?: sessions.open(connection)
     navigation.showSession(session.id)
     return true
 }

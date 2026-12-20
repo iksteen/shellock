@@ -63,6 +63,9 @@ working in a real Unix shell from a touch keyboard, without being careless with 
 
 - **Telnet is not encrypted.** Everything, including passwords, is readable on the network.
   Shellock marks these sessions clearly.
+- With telnet, snippets that run at connect wait for a prompt that ends with `$`, `#`, `%`, `>` or
+  one of a few symbols that themes use, because nothing else shows that the login is over. After
+  another prompt, run them from the session menu.
 - **Removing your device's screen lock destroys the Keystore keys**, and the stored secrets with
   them. Keep a copy of keys you cannot replace.
 - Mosh only synchronizes the visible screen, so scrollback is limited. Use
@@ -70,6 +73,8 @@ working in a real Unix shell from a touch keyboard, without being careless with 
   keyboard makes the window smaller, and `mosh-server` then drops the bottom rows, with any client.
 - Copying from `tmux` over mosh needs a line in `~/.tmux.conf`, because `mosh-server` ignores what
   `tmux` sends by itself: `set -as terminal-overrides ',*:Ms=\E]52;c%p1%.0s;%p2%s\007'`
+- Copying the same text twice in a row over mosh reaches the phone once, because `mosh-server` only
+  sends changes. If you copied something else on the phone in between, that stays on the clipboard.
 - **On Android 17 and newer**, connecting to a device on your local network needs the "Nearby
   devices" permission. Shellock asks for it only when you connect to such a host.
 - If Android kills Shellock while it is on screen, its mosh sessions are lost. Saving their state

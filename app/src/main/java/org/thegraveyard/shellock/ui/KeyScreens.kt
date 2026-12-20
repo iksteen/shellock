@@ -278,12 +278,15 @@ fun KeyDetailsScreen(id: Long, navigation: NavHostController) {
         SectionTitle("Public key")
         Button({ navigation.navigate(InstallKey(id)) }, Modifier.fillMaxWidth()) { Text("Install on a server") }
         Hint("Or add this line to ~/.ssh/authorized_keys on the server yourself. It is not secret.")
-        SelectionContainer {
-            Text(
-                publicLine.let { if (it.length > 400) it.take(300) + "…" + it.takeLast(60) else it },
-                fontFamily = FontFamily.Monospace,
-                style = MaterialTheme.typography.bodySmall,
-            )
+        // A part of a key is of no use, so it cannot be selected.
+        val shortened = publicLine.length > 400
+        @Composable
+        fun line(text: String) = Text(text, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+        if (shortened) {
+            line(publicLine.take(300) + "…" + publicLine.takeLast(60))
+            Hint("Shortened here. Copy and Share give the whole line.")
+        } else {
+            SelectionContainer { line(publicLine) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton({

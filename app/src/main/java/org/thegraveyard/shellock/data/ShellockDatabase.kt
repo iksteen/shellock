@@ -110,19 +110,27 @@ interface SnippetDao {
 }
 
 @Dao
-interface KnownHostDao {
+abstract class KnownHostDao {
     @Query("SELECT * FROM known_host ORDER BY host, port, algorithm")
-    fun all(): Flow<List<KnownHost>>
+    abstract fun all(): Flow<List<KnownHost>>
 
     @Query("SELECT * FROM known_host WHERE host = :host AND port = :port")
-    suspend fun forHost(host: String, port: Int): List<KnownHost>
+    abstract suspend fun forHost(host: String, port: Int): List<KnownHost>
 
     /** Never replaces a key: a changed key has to be removed first. */
     @Insert(onConflict = OnConflictStrategy.ABORT)
-    suspend fun insert(host: KnownHost)
+    abstract suspend fun insert(host: KnownHost)
+
+    /** Adds the first key of a host. Returns the keys that it already had; then nothing is added. */
+    @Transaction
+    open suspend fun insertFirst(host: KnownHost): List<KnownHost> {
+        val known = forHost(host.host, host.port)
+        if (known.isEmpty()) insert(host)
+        return known
+    }
 
     @Delete
-    suspend fun delete(host: KnownHost)
+    abstract suspend fun delete(host: KnownHost)
 }
 
 @Dao

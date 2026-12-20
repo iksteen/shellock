@@ -4,8 +4,6 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import javax.crypto.Cipher
-import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.TestTimeSource
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -29,27 +27,6 @@ import org.robolectric.annotation.Config
 import org.thegraveyard.shellock.data.Identity
 import org.thegraveyard.shellock.data.ShellockDatabase
 import org.thegraveyard.shellock.data.SshKey
-
-/** Stands in for the Keystore. */
-private class FakeDeviceKeys : DeviceKeys {
-    val keys = mutableMapOf<String, ByteArray>()
-
-    override fun encryptor(alias: String): Cipher {
-        val key = newDataKey().also { keys[alias] = it }
-        return Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES")) }
-    }
-
-    override fun decryptor(alias: String, iv: ByteArray): Cipher {
-        val key = keys[alias] ?: throw VaultException.Lost()
-        return Cipher.getInstance("AES/GCM/NoPadding").apply {
-            init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
-        }
-    }
-
-    override fun delete(alias: String) {
-        keys.remove(alias)
-    }
-}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -256,5 +233,18 @@ class VaultTest {
         assertFalse(sealing.isCompleted)
         ready.complete(Unit)
         sealing.await()
+    }
+
+    @Test
+    fun secretsThatAlwaysAskAreNotEnoughToSealForLater() = runTest {
+        val vault = vault()
+        vault.accessAskingAlways { it.seal(Secret.PRIVATE_KEY, secret) }
+        assertFalse(vault.canSealForLater.first())
+        assertNull(vault.sealForLater("context", secret))
+        vault.unlock()
+        vault.lock()
+        assertTrue(vault.canSealForLater.first())
+        val sealed = vault.sealForLater("context", secret)!!
+        assertArrayEquals(secret, vault().openForLater("context", sealed))
     }
 }

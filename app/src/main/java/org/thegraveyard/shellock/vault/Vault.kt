@@ -4,9 +4,11 @@ import java.security.GeneralSecurityException
 import javax.crypto.Cipher
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -108,7 +110,10 @@ class Vault(
         withContext(io) { listOf(MAIN, ALWAYS_ASK).forEach(deviceKeys::delete) }
     }
 
-    /** Encrypts data that only an unlocked vault can read. Null if there is no vault yet. */
+    /** Whether [sealForLater] works. Not yet with only secrets that ask every time. */
+    val canSealForLater: Flow<Boolean> = dao.keys().map { keys -> keys.any { it.name == ENVELOPE_PUBLIC } }
+
+    /** Encrypts data that only an unlocked vault can read. Null if there is no vault for it yet. */
     suspend fun sealForLater(context: String, data: ByteArray): ByteArray? {
         val recipient = dao.get(ENVELOPE_PUBLIC) ?: return null
         return withContext(io) { Envelope.seal(recipient.sealed, context, data) }

@@ -10,6 +10,9 @@ pub(crate) struct TerminalState {
     echo_acknowledgement: Option<u64>,
     /// What a remote program last asked to copy, in base64. Not part of a snapshot: what was
     /// copied before that must not be copied once more.
+    ///
+    /// Copying the same text twice in a row arrives here once: mosh-server compares the text
+    /// with that of the last state it sent, and sends nothing if it is equal.
     #[serde(skip)]
     clipboard: Option<Arc<[u8]>>,
 }

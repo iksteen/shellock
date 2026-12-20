@@ -71,6 +71,8 @@ fn stock_1_4_0_server_accepts_the_project_initial_packet() {
     assert_stock_1_4_0("mosh-server");
 
     let mut output = Command::new("mosh-server")
+        // The shell must not write to the history of whoever runs the tests.
+        .env("HISTFILE", "/dev/null")
         .args([
             "new",
             "-i",
@@ -175,6 +177,8 @@ fn stock_1_4_0_echo_acknowledges_the_controlled_input_operation() {
     assert_stock_1_4_0("mosh-server");
 
     let mut output = Command::new("mosh-server")
+        // The shell must not write to the history of whoever runs the tests.
+        .env("HISTFILE", "/dev/null")
         .args([
             "new",
             "-i",
@@ -344,6 +348,8 @@ fn stock_1_4_0_multifragment_response_reorders_and_expires_after_loss() {
     assert_stock_1_4_0("mosh-server");
 
     let mut output = Command::new("mosh-server")
+        // The shell must not write to the history of whoever runs the tests.
+        .env("HISTFILE", "/dev/null")
         .args([
             "new",
             "-i",
@@ -509,6 +515,8 @@ fn stock_1_4_0_host_bytes_preserve_controlled_utf8_output() {
     assert_stock_1_4_0("mosh-server");
 
     let mut output = Command::new("mosh-server")
+        // The shell must not write to the history of whoever runs the tests.
+        .env("HISTFILE", "/dev/null")
         .args([
             "new",
             "-i",

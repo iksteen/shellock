@@ -801,6 +801,8 @@ fn start_stock_server_at(
     port_range: &str,
 ) -> (Bootstrap, DetachedProcessGuard) {
     let mut output = Command::new("mosh-server")
+        // The shell must not write to the history of whoever runs the tests.
+        .env("HISTFILE", "/dev/null")
         .env("TERM", "xterm-256color")
         .env("LANG", "C.UTF-8")
         .args([

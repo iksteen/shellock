@@ -275,7 +275,16 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
                     runCatching { uris.openUri(target) }
                 }) { Text("Open") }
             },
-            dismissButton = { TextButton({ link = null }) { Text("Cancel") } },
+            dismissButton = {
+                // In a row of their own, as the dialog would reverse them.
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton({ link = null }) { Text("Cancel") }
+                    TextButton({
+                        link = null
+                        context.copy("Link", target)
+                    }) { Text("Copy") }
+                }
+            },
         )
     }
     if (leaving) {
@@ -325,6 +334,17 @@ internal fun webLink(target: String): String? {
     }
 }
 
+private fun Context.copy(label: String, text: String) {
+    val copied = runCatching {
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(label, text))
+    }
+    // Newer versions of Android show what was copied.
+    when {
+        copied.isFailure -> Toast.makeText(this, "Too much text to copy", Toast.LENGTH_SHORT).show()
+        Build.VERSION.SDK_INT < 33 -> Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
+    }
+}
+
 /** As the connection is saved now, not as it was when the session began: taking this back works at once. */
 @Composable
 private fun mayCopy(session: TerminalSession, default: Boolean): Boolean {
@@ -340,16 +360,7 @@ private fun RemoteCopy(session: TerminalSession, allowed: Boolean) {
     val context = LocalContext.current
     LifecycleResumeEffect(session, allowed) {
         if (allowed) {
-            session.onCopy = { text ->
-                val copied = runCatching {
-                    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Terminal", text))
-                }
-                // Newer versions of Android show what was copied.
-                when {
-                    copied.isFailure -> Toast.makeText(context, "Too much text to copy", Toast.LENGTH_SHORT).show()
-                    Build.VERSION.SDK_INT < 33 -> Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
-                }
-            }
+            session.onCopy = { context.copy("Terminal", it) }
         }
         onPauseOrDispose { session.onCopy = null }
     }

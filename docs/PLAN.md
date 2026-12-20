@@ -97,6 +97,10 @@ All protocols expose one interface: connect, write, resize, close, and an event 
 - Long press opens a popup of alternates; slide and release to pick, like accented keys. Examples: `~` gives `` ` | \ / - _ ``, Esc gives F1–F12, Ctrl gives ^C ^D ^Z ^R. Keys without alternates (arrows) auto-repeat instead.
 - An editor lets you add, remove, reorder and reset keys. A key is a label, an action (text, special key, modifier or combo) and a list of alternates.
 
+### Home screen icons
+- Pinned shortcuts. They start `ConnectActivity`, which is not exported: otherwise any app could make connections, which can run snippets. The main activity never takes a connection from an intent.
+- Labels follow the connection's name. Deleting a connection disables its icon; only the user can remove it.
+
 ### Symbols
 - Android's fonts lack some characters that terminal programs use (`⏵`, Powerline, legacy computing), and have others only as colour emoji (`⏸`). A 216 KB subset of Adwaita Mono, made by `tools/symbol-font.py`, covers them. Its cells are as wide as those of the system's monospace font.
 - It is used for symbol ranges only, so text keeps the system font and its fast drawing path. Characters followed by the emoji selector, and symbols of two cells, stay emoji.

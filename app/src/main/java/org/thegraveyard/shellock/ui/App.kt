@@ -8,17 +8,25 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import org.thegraveyard.shellock.AppContainer
 import org.thegraveyard.shellock.R
@@ -50,9 +58,39 @@ private enum class Tab(val label: String, val icon: Int) {
 }
 
 /** Shows a session in place of any other, so that Back always leads to the overview. */
-fun NavHostController.showSession(id: String) = navigate(SessionRoute(id)) {
-    popUpTo<Home>()
-    launchSingleTop = true
+fun NavHostController.showSession(id: String) {
+    val shown = currentBackStackEntry?.takeIf { it.destination.hasRoute<SessionRoute>() }?.toRoute<SessionRoute>()
+    if (shown?.id == id) return
+    navigate(SessionRoute(id)) {
+        popUpTo<Home>()
+        launchSingleTop = true
+    }
+}
+
+/** Opens the connection of a shortcut, or returns to its session if there is one. */
+private suspend fun AppContainer.showConnection(id: Long, navigation: NavHostController): Boolean {
+    // An earlier session may still have to be read from storage.
+    sessions.restored.first { it }
+    val connection = database.connections().get(id) ?: return false
+    sessions.endInstallation()
+    val session = sessions.sessions.value.findLast { it.connection.id == id && !it.isClosed } ?: sessions.open(connection)
+    navigation.showSession(session.id)
+    return true
+}
+
+@Composable
+private fun RequestedConnection(container: AppContainer, navigation: NavHostController, messages: SnackbarHostState) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        // Not earlier: a session that starts in the background is paused or ended at once.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            container.requestedConnection.filterNotNull().collect { id ->
+                val found = container.showConnection(id, navigation)
+                container.requestedConnection.compareAndSet(id, null)
+                if (!found) launch { messages.showSnackbar("This connection no longer exists") }
+            }
+        }
+    }
 }
 
 @Composable
@@ -71,6 +109,7 @@ fun App(container: AppContainer) {
             composable<KnownHosts> { KnownHostsScreen(navigation::popBackStack) }
             composable<EditKeyBar> { KeyBarEditorScreen(navigation::popBackStack) }
         }
+        RequestedConnection(container, navigation, messages)
     }
 }
 

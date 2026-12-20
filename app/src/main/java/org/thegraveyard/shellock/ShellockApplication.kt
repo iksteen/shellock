@@ -21,6 +21,7 @@ import kotlin.time.AbstractLongTimeSource
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.DurationUnit
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 /** Time that keeps counting while the device sleeps. */
@@ -43,6 +44,14 @@ class AppContainer(context: Context) {
     )
     private val snapshots = SnapshotStore(File(context.noBackupFilesDir, "mosh"), vault)
     val sessions = SessionManager(context, database, vault, settings, gateway, snapshots, scope)
+    val shortcuts = LauncherShortcuts(context)
+
+    /** The connection of a shortcut that was tapped, until it is shown. */
+    val requestedConnection = MutableStateFlow<Long?>(null)
+
+    init {
+        scope.launch { database.connections().all().collect(shortcuts::update) }
+    }
 }
 
 val Context.container get() = (applicationContext as ShellockApplication).container

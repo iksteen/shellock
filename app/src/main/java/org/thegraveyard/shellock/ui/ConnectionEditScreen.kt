@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Button
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -54,6 +55,7 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
     var startup by remember { mutableStateOf<List<Snippet>>(emptyList()) }
     var showErrors by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    val canAddToLauncher = remember { container.shortcuts.isSupported }
     val identities by remember { container.database.identities().all() }.collectAsStateWithLifecycle(emptyList())
     val keys by remember { container.database.keys().all() }.collectAsStateWithLifecycle(emptyList())
     val snippets by remember { container.database.snippets().all() }.collectAsStateWithLifecycle(emptyList())
@@ -141,6 +143,16 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
                     "Only the host is required. Shellock takes you through the rest, and can save your answers here."
                 },
             )
+        }
+
+        if (id != 0L && canAddToLauncher) {
+            OutlinedButton({
+                scope.launchReporting(messages) {
+                    val added = loaded?.let { container.shortcuts.add(it) } ?: return@launchReporting
+                    if (!added) messages.showSnackbar("Your home screen does not accept shortcuts")
+                }
+            }, Modifier.fillMaxWidth()) { Text("Add to home screen") }
+            Hint("An icon that connects, or returns to the session if it is still open.")
         }
 
         SectionTitle("Login")

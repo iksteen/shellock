@@ -33,6 +33,7 @@ import androidx.navigation.NavHostController
 import kotlin.math.roundToInt
 import org.thegraveyard.shellock.R
 import org.thegraveyard.shellock.data.BackgroundPolicy
+import org.thegraveyard.shellock.data.FontSizes
 import org.thegraveyard.shellock.data.KnownHost
 import org.thegraveyard.shellock.data.Settings
 
@@ -97,10 +98,11 @@ fun SettingsScreen(navigation: NavHostController) {
             Slider(
                 size, { size = it },
                 Modifier.semantics { contentDescription = "Text size" },
-                valueRange = 7f..24f,
-                steps = 16,
+                valueRange = FontSizes.first.toFloat()..FontSizes.last.toFloat(),
+                steps = FontSizes.count() - 2,
                 onValueChangeFinished = { update { it.copy(fontSize = size.roundToInt()) } },
             )
+            Hint("In a terminal, the volume keys change it too.")
             LinkRow("Key bar", "The row of keys above the keyboard") { navigation.navigate(EditKeyBar) }
         }
     }

@@ -26,7 +26,11 @@ data class Settings(
     val fontSize: Int = 12,
     val keepScreenOn: Boolean = false,
     val keyBar: List<BarKey> = DefaultKeyBar,
-)
+) {
+    fun withFontStep(larger: Boolean) = copy(fontSize = (fontSize + if (larger) 1 else -1).coerceIn(FontSizes))
+}
+
+val FontSizes = 7..24
 
 private val Context.store: DataStore<Preferences> by preferencesDataStore(
     "settings",
@@ -35,22 +39,25 @@ private val Context.store: DataStore<Preferences> by preferencesDataStore(
 
 class SettingsStore(private val context: Context, scope: CoroutineScope) {
     val settings: StateFlow<Settings> = context.store.data
-        .map { stored ->
-            val default = Settings()
-            Settings(
-                vaultTimeoutMinutes = stored[VAULT_TIMEOUT] ?: default.vaultTimeoutMinutes,
-                backgroundPolicy = BackgroundPolicy.entries.find { it.name == stored[BACKGROUND_POLICY] }
-                    ?: default.backgroundPolicy,
-                fontSize = stored[FONT_SIZE] ?: default.fontSize,
-                keepScreenOn = stored[KEEP_SCREEN_ON] ?: default.keepScreenOn,
-                keyBar = stored[KEY_BAR]?.let(::decodeKeyBar) ?: default.keyBar,
-            )
-        }
+        .map(::read)
         .stateIn(scope, SharingStarted.Eagerly, Settings())
 
+    private fun read(stored: Preferences): Settings {
+        val default = Settings()
+        return Settings(
+            vaultTimeoutMinutes = stored[VAULT_TIMEOUT] ?: default.vaultTimeoutMinutes,
+            backgroundPolicy = BackgroundPolicy.entries.find { it.name == stored[BACKGROUND_POLICY] }
+                ?: default.backgroundPolicy,
+            fontSize = stored[FONT_SIZE] ?: default.fontSize,
+            keepScreenOn = stored[KEEP_SCREEN_ON] ?: default.keepScreenOn,
+            keyBar = stored[KEY_BAR]?.let(::decodeKeyBar) ?: default.keyBar,
+        )
+    }
+
     suspend fun update(change: (Settings) -> Settings) {
-        val new = change(settings.value)
         context.store.edit { stored ->
+            // Not from [settings], which may lag behind when changes follow each other quickly.
+            val new = change(read(stored))
             stored[VAULT_TIMEOUT] = new.vaultTimeoutMinutes
             stored[BACKGROUND_POLICY] = new.backgroundPolicy.name
             stored[FONT_SIZE] = new.fontSize

@@ -1,19 +1,21 @@
 package org.thegraveyard.shellock.session
 
+import org.thegraveyard.shellock.data.Connection
+import org.thegraveyard.shellock.data.FontSizes
+import org.thegraveyard.shellock.data.Identity
+import org.thegraveyard.shellock.data.KnownHost
+import org.thegraveyard.shellock.data.Protocol
+import org.thegraveyard.shellock.data.Snippet
+import org.thegraveyard.shellock.data.Settings
+import org.thegraveyard.shellock.data.SshKey
+import org.thegraveyard.shellock.ui.webLink
+import org.thegraveyard.shellock.core.HostKey
 import java.net.InetAddress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.thegraveyard.shellock.core.HostKey
-import org.thegraveyard.shellock.data.Connection
-import org.thegraveyard.shellock.data.Identity
-import org.thegraveyard.shellock.data.KnownHost
-import org.thegraveyard.shellock.data.Protocol
-import org.thegraveyard.shellock.data.Snippet
-import org.thegraveyard.shellock.data.SshKey
-import org.thegraveyard.shellock.ui.webLink
 
 class SessionRulesTest {
     private val blob = ByteArray(40)
@@ -92,6 +94,14 @@ class SessionRulesTest {
         assertEquals(7L, learned.keyId)
         // Then one that the user does not want to save.
         assertNull(learned.withLogin(null, null).keyId)
+    }
+
+    @Test
+    fun fontStepsStopAtTheLimits() {
+        assertEquals(13, Settings(fontSize = 12).withFontStep(larger = true).fontSize)
+        assertEquals(11, Settings(fontSize = 12).withFontStep(larger = false).fontSize)
+        assertEquals(FontSizes.last, Settings(fontSize = FontSizes.last).withFontStep(larger = true).fontSize)
+        assertEquals(FontSizes.first, Settings(fontSize = FontSizes.first).withFontStep(larger = false).fontSize)
     }
 
     @Test

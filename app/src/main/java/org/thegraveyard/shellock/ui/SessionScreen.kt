@@ -47,6 +47,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,8 +68,10 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.connectbot.terminal.MouseMode
 import org.connectbot.terminal.Terminal
+import org.thegraveyard.shellock.MainActivity
 import org.thegraveyard.shellock.R
 import org.thegraveyard.shellock.data.BackgroundPolicy
 import org.thegraveyard.shellock.data.Protocol
@@ -128,6 +132,7 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
     val container = LocalContainer.current
     val uris = LocalUriHandler.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val settings by container.settings.settings.collectAsStateWithLifecycle()
     val modifiers = remember { StickyModifiers { android.os.SystemClock.uptimeMillis() } }
     val focus = remember { FocusRequester() }
@@ -173,6 +178,8 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
         navigation.popBackStack()
     }
     BackHandler { leave() }
+    // While connecting, the volume keys keep their usual meaning.
+    if (session.established) VolumeKeys { up -> scope.launch { container.settings.update { it.withFontStep(up) } } }
 
     fun paste() {
         val clip = context.getSystemService(ClipboardManager::class.java).primaryClip ?: return
@@ -190,33 +197,31 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
         val hidden = if (connecting) Modifier.clearAndSetSemantics { } else Modifier
         Column(Modifier.fillMaxSize().windowInsetsPadding(insets).then(hidden)) {
             StatusStrip(session)
-            key(settings.fontSize) {
-                Terminal(
-                    session.emulator,
-                    Modifier.weight(1f).fillMaxWidth(),
-                    initialFontSize = settings.fontSize.sp,
-                    symbolTypeface = symbolTypeface(context),
-                    backgroundColor = TerminalBackground,
-                    foregroundColor = TerminalForeground,
-                    keyboardEnabled = !connecting,
-                    showSoftKeyboard = keyboardWanted && !covered,
-                    focusRequester = focus,
-                    onTerminalTap = { keyboardWanted = true },
-                    onImeVisibilityChanged = { visible ->
-                        // Also notices when the user closes the keyboard with a gesture.
-                        if (!visible) {
-                            if (keyboardSeen && !covered) keyboardWanted = false
-                            keyboardSeen = false
-                        }
-                    },
-                    modifierManager = modifiers,
-                    onHyperlinkClick = { link = webLink(it) },
-                    onPasteRequest = ::paste,
-                    // The remote program would redraw itself for every step of the animation.
-                    resizeSuspended = keyboardMoving || connecting && keyboardTarget > 0,
-                    mouseEnabled = session.mouseEnabled,
-                )
-            }
+            Terminal(
+                session.emulator,
+                Modifier.weight(1f).fillMaxWidth(),
+                initialFontSize = settings.fontSize.sp,
+                symbolTypeface = symbolTypeface(context),
+                backgroundColor = TerminalBackground,
+                foregroundColor = TerminalForeground,
+                keyboardEnabled = !connecting,
+                showSoftKeyboard = keyboardWanted && !covered,
+                focusRequester = focus,
+                onTerminalTap = { keyboardWanted = true },
+                onImeVisibilityChanged = { visible ->
+                    // Also notices when the user closes the keyboard with a gesture.
+                    if (!visible) {
+                        if (keyboardSeen && !covered) keyboardWanted = false
+                        keyboardSeen = false
+                    }
+                },
+                modifierManager = modifiers,
+                onHyperlinkClick = { link = webLink(it) },
+                onPasteRequest = ::paste,
+                // The remote program would redraw itself for every step of the animation.
+                resizeSuspended = keyboardMoving || connecting && keyboardTarget > 0,
+                mouseEnabled = session.mouseEnabled,
+            )
             KeyBar(
                 settings.keyBar, modifiers, keyboardWanted,
                 onToggleKeyboard = { keyboardWanted = !keyboardWanted },
@@ -295,6 +300,18 @@ private fun LightStatusBarIcons() {
         val before = bars.isAppearanceLightStatusBars
         bars.isAppearanceLightStatusBars = false
         onDispose { bars.isAppearanceLightStatusBars = before }
+    }
+}
+
+@Composable
+private fun VolumeKeys(onPress: (up: Boolean) -> Unit) {
+    val activity = LocalActivity.current as? MainActivity ?: return
+    val current by rememberUpdatedState(onPress)
+    DisposableEffect(activity) {
+        val handler = { up: Boolean -> current(up) }
+        activity.onVolumeKey = handler
+        // The next session may have taken over already.
+        onDispose { if (activity.onVolumeKey === handler) activity.onVolumeKey = null }
     }
 }
 

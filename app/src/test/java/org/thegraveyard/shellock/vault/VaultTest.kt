@@ -156,7 +156,7 @@ class VaultTest {
     fun aLostVaultCanBeResetAndKeepsWhatIsNotSecret() = runTest {
         val vault = vault()
         val sealed = vault.access { it.seal(Secret.PASSWORD, secret) }
-        database.keys().insert(SshKey(1, "k", "ssh-ed25519", null, "ssh-ed25519 AAAA", "SHA256:x", false, sealed))
+        database.keys().insert(SshKey(1, "k", "ssh-ed25519", null, "AAAA", "SHA256:x", false, sealed))
         database.identities().save(Identity(1, "work", "me", sealed, 1, false))
         vault.lock()
         deviceKeys.keys.clear()

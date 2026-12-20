@@ -7,7 +7,9 @@ use shellock_core::keys::{KeyMaterial, KeySpec, generate_key};
 use shellock_core::session::{CloseReason, Session, SessionEvent};
 
 fn key() -> KeyMaterial {
-    generate_key(KeySpec::Ed25519, "a 'quoted' $(comment)".to_owned()).unwrap()
+    let mut key = generate_key(KeySpec::Ed25519).unwrap();
+    key.comment = "a 'quoted' $(comment)".to_owned();
+    key
 }
 
 fn install(server: &Sshd, login: &KeyMaterial, public_key: &str) -> Client {
@@ -38,15 +40,15 @@ fn authorized_keys(server: &Sshd) -> String {
 #[test]
 fn an_installed_key_can_log_in() {
     let (old, new) = (key(), key());
-    let server = Sshd::start(&[&old.public_key], &["ed25519"]);
+    let server = Sshd::start(&[&old.line()], &["ed25519"]);
     // The file has no newline at the end, which must not garble either line.
     assert!(!authorized_keys(&server).ends_with('\n'));
-    expect_installed(&mut install(&server, &old, &new.public_key), false);
-    let expected = format!("{}\n{}\n", old.public_key.trim(), new.public_key.trim());
+    expect_installed(&mut install(&server, &old, &new.line()), false);
+    let expected = format!("{}\n{}\n", old.line(), new.line());
     assert_eq!(authorized_keys(&server), expected);
 
     // With the new key, which is not added twice.
-    expect_installed(&mut install(&server, &new, &new.public_key), true);
+    expect_installed(&mut install(&server, &new, &new.line()), true);
     assert_eq!(authorized_keys(&server), expected);
 
     let credentials = key_login(&new.private_key);
@@ -59,9 +61,9 @@ fn an_installed_key_can_log_in() {
 #[test]
 fn not_knowing_the_new_key_yet_is_no_problem() {
     let (old, new) = (key(), key());
-    let server = Sshd::start(&[&old.public_key], &["ed25519"]);
+    let server = Sshd::start(&[&old.line()], &["ed25519"]);
     // The connection is already set to use the key that is being installed.
-    let mut client = install(&server, &new, &new.public_key);
+    let mut client = install(&server, &new, &new.line());
     let SessionEvent::Prompt { problem, .. } = client.next() else {
         panic!("expected a prompt");
     };
@@ -82,37 +84,37 @@ fn not_knowing_the_new_key_yet_is_no_problem() {
 #[test]
 fn every_type_of_key_can_be_checked() {
     let old = key();
-    let server = Sshd::start(&[&old.public_key], &["ed25519"]);
+    let server = Sshd::start(&[&old.line()], &["ed25519"]);
     for spec in [
         KeySpec::Rsa { bits: 3072 },
         KeySpec::EcdsaP256,
         KeySpec::MlDsa44Ed25519,
     ] {
-        let new = generate_key(spec, String::new()).unwrap();
-        expect_installed(&mut install(&server, &old, &new.public_key), false);
+        let new = generate_key(spec).unwrap();
+        expect_installed(&mut install(&server, &old, &new.line()), false);
     }
 }
 
 #[test]
 fn a_disabled_line_does_not_count() {
     let (old, new) = (key(), key());
-    let disabled = format!("# {}", new.public_key.trim());
-    let server = Sshd::start(&[&old.public_key, &disabled], &["ed25519"]);
-    expect_installed(&mut install(&server, &old, &new.public_key), false);
-    assert!(authorized_keys(&server).ends_with(&format!("\n{}\n", new.public_key.trim())));
+    let disabled = format!("# {}", new.line());
+    let server = Sshd::start(&[&old.line(), &disabled], &["ed25519"]);
+    expect_installed(&mut install(&server, &old, &new.line()), false);
+    assert!(authorized_keys(&server).ends_with(&format!("\n{}\n", new.line())));
 }
 
 #[test]
 fn creates_the_directory_when_there_is_none() {
     let (old, new) = (key(), key());
-    let server = Sshd::start(&[&old.public_key], &["ed25519"]);
+    let server = Sshd::start(&[&old.line()], &["ed25519"]);
     let directory = server.directory.path().join("home/.ssh");
     std::fs::remove_dir_all(&directory).unwrap();
     // This server reads another file now, which only asking it can reveal.
-    let mut client = install(&server, &old, &new.public_key);
+    let mut client = install(&server, &old, &new.line());
     expect_result(&mut client, false, Some(false));
     let written = std::fs::read_to_string(directory.join("authorized_keys")).unwrap();
-    assert_eq!(written, format!("{}\n", new.public_key.trim()));
+    assert_eq!(written, format!("{}\n", new.line()));
     use std::os::unix::fs::PermissionsExt;
     let mode = |path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(directory.clone()), 0o700);
@@ -122,11 +124,11 @@ fn creates_the_directory_when_there_is_none() {
 #[test]
 fn explains_what_went_wrong() {
     let old = key();
-    let server = Sshd::start(&[&old.public_key], &["ed25519"]);
+    let server = Sshd::start(&[&old.line()], &["ed25519"]);
     let directory = server.directory.path().join("home/.ssh");
     std::fs::remove_dir_all(&directory).unwrap();
     std::fs::write(&directory, "in the way").unwrap();
-    let (reason, detail) = install(&server, &old, &key().public_key).expect_closed();
+    let (reason, detail) = install(&server, &old, &key().line()).expect_closed();
     assert_eq!(reason, CloseReason::Protocol);
     assert!(
         detail.starts_with("the key could not be added: "),
@@ -135,7 +137,7 @@ fn explains_what_went_wrong() {
     assert!(detail.contains(".ssh"), "{detail}");
 
     // Refused before connecting: this would add two lines.
-    let two = format!("{}\n{}", old.public_key.trim(), key().public_key);
+    let two = format!("{}\n{}", old.line(), key().line());
     for wrong in ["", "nonsense", &two] {
         let credentials = key_login(&old.private_key);
         let session = Session::install_key(server.config(), credentials, wrong.to_owned());

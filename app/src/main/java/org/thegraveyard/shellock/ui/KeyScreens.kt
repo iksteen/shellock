@@ -51,6 +51,7 @@ import org.thegraveyard.shellock.core.exportKey
 import org.thegraveyard.shellock.core.generateKey
 import org.thegraveyard.shellock.core.importKey
 import org.thegraveyard.shellock.data.SshKey
+import org.thegraveyard.shellock.data.keyComment
 import org.thegraveyard.shellock.vault.Secret
 
 private const val MAX_KEY_FILE = 64 * 1024
@@ -130,7 +131,7 @@ private fun GenerateKey(onDone: () -> Unit) {
         busy = true
         scope.launchReporting(messages) {
             try {
-                val material = withContext(Dispatchers.Default) { generateKey(spec, name.trim()) }
+                val material = withContext(Dispatchers.Default) { generateKey(spec) }
                 container.saveKey(name, material, alwaysAsk)
                 onDone()
             } finally {
@@ -244,6 +245,8 @@ fun KeyDetailsScreen(id: Long, navigation: NavHostController) {
     var exporting by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val current = key ?: return
+    // Follows the name while it is being changed.
+    val publicLine = current.publicLine(name.ifBlank { current.name })
 
     FormScreen("Key", onDone, {
         TextButton({
@@ -263,7 +266,7 @@ fun KeyDetailsScreen(id: Long, navigation: NavHostController) {
         Hint("Or add this line to ~/.ssh/authorized_keys on the server yourself. It is not secret.")
         SelectionContainer {
             Text(
-                current.publicKey.let { if (it.length > 400) it.take(300) + "…" + it.takeLast(60) else it },
+                publicLine.let { if (it.length > 400) it.take(300) + "…" + it.takeLast(60) else it },
                 fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -271,11 +274,11 @@ fun KeyDetailsScreen(id: Long, navigation: NavHostController) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton({
                 scope.launch {
-                    clipboard.setClipEntry(ClipData.newPlainText("SSH public key", current.publicKey).toClipEntry())
+                    clipboard.setClipEntry(ClipData.newPlainText("SSH public key", publicLine).toClipEntry())
                 }
             }) { Text("Copy") }
             OutlinedButton({
-                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, current.publicKey)
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, publicLine)
                 context.startActivity(Intent.createChooser(send, null))
             }) { Text("Share") }
         }
@@ -319,7 +322,7 @@ private fun ExportDialog(key: SshKey, onDone: () -> Unit) {
                 access(key.alwaysAsk) { it.open(Secret.PRIVATE_KEY, key.privateKey) }
             }
             val exported = try {
-                withContext(Dispatchers.Default) { exportKey(private, passphrase) }
+                withContext(Dispatchers.Default) { exportKey(private, passphrase, keyComment(key.name)) }
             } finally {
                 private.fill(0)
             }

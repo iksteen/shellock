@@ -7,13 +7,8 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.room.Room
-import java.io.File
-import kotlin.time.AbstractLongTimeSource
-import kotlin.time.Duration.Companion.minutes
-import kotlin.time.DurationUnit
-import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.launch
 import org.thegraveyard.shellock.data.SettingsStore
+import org.thegraveyard.shellock.data.Migrations
 import org.thegraveyard.shellock.data.ShellockDatabase
 import org.thegraveyard.shellock.session.SessionManager
 import org.thegraveyard.shellock.session.SessionService
@@ -21,6 +16,12 @@ import org.thegraveyard.shellock.session.SnapshotStore
 import org.thegraveyard.shellock.vault.AndroidDeviceKeys
 import org.thegraveyard.shellock.vault.AutoLock
 import org.thegraveyard.shellock.vault.Vault
+import java.io.File
+import kotlin.time.AbstractLongTimeSource
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.DurationUnit
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.launch
 
 /** Time that keeps counting while the device sleeps. */
 private object ElapsedRealtime : AbstractLongTimeSource(DurationUnit.NANOSECONDS) {
@@ -31,7 +32,7 @@ private object ElapsedRealtime : AbstractLongTimeSource(DurationUnit.NANOSECONDS
 class AppContainer(context: Context) {
     val scope = MainScope()
     val gateway = ActivityGateway()
-    val database = Room.databaseBuilder(context, ShellockDatabase::class.java, "shellock.db").build()
+    val database = Room.databaseBuilder(context, ShellockDatabase::class.java, "shellock.db").addMigrations(*Migrations).build()
     val settings = SettingsStore(context, scope)
     val vault = Vault(database.vault(), AndroidDeviceKeys(), gateway)
     val autoLock = AutoLock(

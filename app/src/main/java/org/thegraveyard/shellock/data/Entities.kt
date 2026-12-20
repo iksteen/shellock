@@ -21,12 +21,19 @@ class SshKey(
     val name: String,
     val algorithm: String,
     val bits: Int?,
+    /** Base64 of the key alone, without its algorithm and name. */
     val publicKey: String,
     val fingerprint: String,
     /** Sealed under the key that needs authentication for every use. */
     val alwaysAsk: Boolean,
     val privateKey: ByteArray,
-)
+) {
+    /** The line for `authorized_keys`. */
+    fun publicLine(name: String = this.name) = "$algorithm $publicKey ${keyComment(name)}".trimEnd()
+}
+
+/** A key's name as it goes outside the app, where it has to stay on one line. */
+fun keyComment(name: String) = name.replace(Regex("\\p{Cntrl}+"), " ").trim()
 
 @Entity(
     tableName = "identity",

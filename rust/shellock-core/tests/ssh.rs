@@ -19,9 +19,10 @@ fn logs_in_with_every_key_type() {
         KeySpec::Rsa { bits: 3072 },
     ]
     .into_iter()
-    .map(|spec| generate_key(spec, "test".to_owned()).unwrap())
+    .map(|spec| generate_key(spec).unwrap())
     .collect();
-    let public: Vec<_> = keys.iter().map(|key| key.public_key.as_str()).collect();
+    let lines: Vec<_> = keys.iter().map(|key| key.line()).collect();
+    let public: Vec<_> = lines.iter().map(String::as_str).collect();
     let server = Sshd::start(&public, &["ed25519"]);
     for key in &keys {
         let session =
@@ -43,9 +44,9 @@ fn logs_in_with_every_key_type() {
 
 #[test]
 fn verifies_every_host_key_type_and_prefers_the_known_one() {
-    let key = generate_key(KeySpec::Ed25519, String::new()).unwrap();
+    let key = generate_key(KeySpec::Ed25519).unwrap();
     let server = Sshd::start(
-        &[&key.public_key],
+        &[&key.line()],
         &["ed25519", "mldsa44-ed25519", "ecdsa", "rsa"],
     );
     let mut presented = Vec::new();
@@ -89,8 +90,8 @@ fn verifies_every_host_key_type_and_prefers_the_known_one() {
 
 #[test]
 fn refusing_the_host_key_sends_no_credentials() {
-    let key = generate_key(KeySpec::Ed25519, String::new()).unwrap();
-    let server = Sshd::start(&[&key.public_key], &["ed25519"]);
+    let key = generate_key(KeySpec::Ed25519).unwrap();
+    let server = Sshd::start(&[&key.line()], &["ed25519"]);
     let session = Session::connect_ssh(server.config(), key_login(&key.private_key), SIZE, vec![]);
     let mut client = Client::new(session);
     assert!(matches!(client.next(), SessionEvent::VerifyHostKey { .. }));
@@ -101,8 +102,8 @@ fn refusing_the_host_key_sends_no_credentials() {
 
 #[test]
 fn resizes_and_runs_snippets_in_order() {
-    let key = generate_key(KeySpec::Ed25519, String::new()).unwrap();
-    let server = Sshd::start(&[&key.public_key], &["ed25519"]);
+    let key = generate_key(KeySpec::Ed25519).unwrap();
+    let server = Sshd::start(&[&key.line()], &["ed25519"]);
     let snippets = vec!["X=one\r".to_owned(), "echo \"<$X>\"; X=two\r".to_owned()];
     let session =
         Session::connect_ssh(server.config(), key_login(&key.private_key), SIZE, snippets);
@@ -125,8 +126,8 @@ fn resizes_and_runs_snippets_in_order() {
 
 #[test]
 fn large_transfers_in_both_directions_do_not_stall() {
-    let key = generate_key(KeySpec::Ed25519, String::new()).unwrap();
-    let server = Sshd::start(&[&key.public_key], &["ed25519"]);
+    let key = generate_key(KeySpec::Ed25519).unwrap();
+    let server = Sshd::start(&[&key.line()], &["ed25519"]);
     let session = Session::connect_ssh(server.config(), key_login(&key.private_key), SIZE, vec![]);
     let mut client = Client::new(session);
     client.accept_host_key();
@@ -171,7 +172,7 @@ fn reports_connection_problems() {
         password: false,
         key: true,
     };
-    let key = generate_key(KeySpec::Ed25519, String::new()).unwrap();
+    let key = generate_key(KeySpec::Ed25519).unwrap();
     for _ in 0..3 {
         assert!(matches!(client.next(), SessionEvent::Prompt { kind, .. } if kind == only_a_key));
         client.session.answer_key(key.private_key.clone());
@@ -195,8 +196,8 @@ fn reports_connection_problems() {
 
 #[test]
 fn a_dying_server_ends_the_session() {
-    let key = generate_key(KeySpec::Ed25519, String::new()).unwrap();
-    let server = Sshd::start(&[&key.public_key], &["ed25519"]);
+    let key = generate_key(KeySpec::Ed25519).unwrap();
+    let server = Sshd::start(&[&key.line()], &["ed25519"]);
     let session = Session::connect_ssh(server.config(), key_login(&key.private_key), SIZE, vec![]);
     let mut client = Client::new(session);
     client.accept_host_key();

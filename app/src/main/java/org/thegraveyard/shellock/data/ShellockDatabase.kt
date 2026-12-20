@@ -9,6 +9,8 @@ import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.Upsert
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -157,7 +159,7 @@ abstract class VaultDao {
         SshKey::class, Identity::class, Connection::class, Snippet::class,
         StartupSnippet::class, KnownHost::class, VaultKey::class,
     ],
-    version = 1,
+    version = 2,
 )
 abstract class ShellockDatabase : RoomDatabase() {
     abstract fun connections(): ConnectionDao
@@ -167,3 +169,13 @@ abstract class ShellockDatabase : RoomDatabase() {
     abstract fun knownHosts(): KnownHostDao
     abstract fun vault(): VaultDao
 }
+
+/** Public keys were stored as a whole line: algorithm, key and the name at the time. */
+private val BarePublicKeys = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("UPDATE ssh_key SET publicKey = substr(publicKey, instr(publicKey, ' ') + 1) || ' '")
+        db.execSQL("UPDATE ssh_key SET publicKey = substr(publicKey, 1, instr(publicKey, ' ') - 1)")
+    }
+}
+
+val Migrations = arrayOf<Migration>(BarePublicKeys)

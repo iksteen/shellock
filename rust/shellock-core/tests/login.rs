@@ -196,7 +196,7 @@ fn asks_for_whatever_is_missing_or_wrong() {
 #[test]
 fn combines_a_key_with_a_one_time_code() {
     use shellock_core::keys::{KeySpec, generate_key};
-    let key = generate_key(KeySpec::Ed25519, String::new()).unwrap();
+    let key = generate_key(KeySpec::Ed25519).unwrap();
     let credentials = Credentials {
         private_key: Some(key.private_key),
         ..login(Some("me"), None)
@@ -254,7 +254,7 @@ fn offers_the_choice_between_a_password_and_a_key() {
         .answer_prompt(Some(vec!["secret".to_owned()]));
     client.expect_connected();
 
-    let key = generate_key(KeySpec::Ed25519, String::new()).unwrap();
+    let key = generate_key(KeySpec::Ed25519).unwrap();
     let mut client = connect(Policy::KeyOrQuestions, login(Some("me"), None));
     choose(&mut client);
     client.session.answer_key(key.private_key);

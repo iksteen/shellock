@@ -165,7 +165,7 @@ class SessionManager(
     }
 
     fun retryInstallation(installation: KeyInstallation) = attempt(installation) { _, ssh, credentials ->
-        Session.installKey(ssh, credentials, installation.key.publicKey)
+        Session.installKey(ssh, credentials, installation.key.publicLine())
     }
 
     fun endInstallation() {

@@ -28,15 +28,25 @@ pub enum KeySpec {
 /// A usable private key with everything the app shows about it.
 #[derive(uniffi::Record)]
 pub struct KeyMaterial {
-    /// Unencrypted OpenSSH format. The app must only store this encrypted.
+    /// Unencrypted OpenSSH format, without a comment. The app must only store this encrypted.
     pub private_key: Vec<u8>,
-    /// The line for `authorized_keys`.
-    pub public_key: String,
     pub algorithm: String,
+    /// Base64 of the key alone: the part between the algorithm and the comment.
+    pub public_key: String,
     /// Only for RSA, where it varies.
     pub bits: Option<u32>,
     pub fingerprint: String,
+    /// What an imported key was called.
     pub comment: String,
+}
+
+impl KeyMaterial {
+    /// The line for `authorized_keys`.
+    pub fn line(&self) -> String {
+        format!("{} {} {}", self.algorithm, self.public_key, self.comment)
+            .trim_end()
+            .to_owned()
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error, uniffi::Error)]
@@ -66,25 +76,29 @@ fn rsa_bits(key: &PrivateKey) -> Option<u32> {
     }
 }
 
-fn describe(key: &PrivateKey) -> Result<KeyMaterial, KeyError> {
+fn describe(mut key: PrivateKey) -> Result<KeyMaterial, KeyError> {
     let internal = |_| KeyError::Internal;
+    let comment = key.public_key().comment().to_string();
+    key.set_comment("");
+    let line = key.public_key().to_openssh().map_err(internal)?;
+    let (algorithm, data) = line.trim_end().split_once(' ').ok_or(KeyError::Internal)?;
     Ok(KeyMaterial {
         private_key: key
             .to_openssh(LineEnding::LF)
             .map_err(internal)?
             .as_bytes()
             .to_vec(),
-        public_key: key.public_key().to_openssh().map_err(internal)?,
-        algorithm: key.algorithm().to_string(),
-        bits: rsa_bits(key),
+        algorithm: algorithm.to_owned(),
+        public_key: data.to_owned(),
+        bits: rsa_bits(&key),
         fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
-        comment: key.public_key().comment().to_string(),
+        comment,
     })
 }
 
 /// Generates a new key. Slow for RSA: call it off the main thread.
 #[uniffi::export]
-pub fn generate_key(spec: KeySpec, comment: String) -> Result<KeyMaterial, KeyError> {
+pub fn generate_key(spec: KeySpec) -> Result<KeyMaterial, KeyError> {
     let mut rng = safe_rng();
     let algorithm = match spec {
         KeySpec::Ed25519 => Algorithm::Ed25519,
@@ -105,13 +119,11 @@ pub fn generate_key(spec: KeySpec, comment: String) -> Result<KeyMaterial, KeyEr
             let pair =
                 RsaKeypair::random(&mut rng, bits as usize).map_err(|_| KeyError::Internal)?;
             let key =
-                PrivateKey::new(KeypairData::Rsa(pair), comment).map_err(|_| KeyError::Internal)?;
-            return describe(&key);
+                PrivateKey::new(KeypairData::Rsa(pair), "").map_err(|_| KeyError::Internal)?;
+            return describe(key);
         }
     };
-    let mut key = PrivateKey::random(&mut rng, algorithm).map_err(|_| KeyError::Internal)?;
-    key.set_comment(comment);
-    describe(&key)
+    describe(PrivateKey::random(&mut rng, algorithm).map_err(|_| KeyError::Internal)?)
 }
 
 fn needs_passphrase(text: &str) -> bool {
@@ -180,19 +192,25 @@ pub fn import_key(data: Vec<u8>, passphrase: Option<String>) -> Result<KeyMateri
             });
         }
     }
-    describe(&key)
+    describe(key)
 }
 
 /// Returns the key as a passphrase-protected OpenSSH file.
 #[uniffi::export]
-pub fn export_key(private_key: Vec<u8>, passphrase: String) -> Result<String, KeyError> {
+pub fn export_key(
+    private_key: Vec<u8>,
+    passphrase: String,
+    comment: String,
+) -> Result<String, KeyError> {
     let private_key = Zeroizing::new(private_key);
     let passphrase = Zeroizing::new(passphrase);
     if passphrase.is_empty() {
         return Err(KeyError::EmptyPassphrase);
     }
-    let key =
+    let mut key =
         PrivateKey::from_openssh(private_key.as_slice()).map_err(|_| KeyError::UnknownFormat)?;
+    // Replaces any that an older version of the app stored with the key.
+    key.set_comment(comment);
     let encrypted = key
         .encrypt(&mut safe_rng(), passphrase.as_bytes())
         .map_err(|_| KeyError::Internal)?;

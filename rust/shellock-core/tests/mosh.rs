@@ -18,8 +18,8 @@ fn mosh_config() -> MoshConfig {
 }
 
 fn server() -> (Sshd, KeyMaterial) {
-    let key = generate_key(KeySpec::Ed25519, String::new()).unwrap();
-    (Sshd::start(&[&key.public_key], &["ed25519"]), key)
+    let key = generate_key(KeySpec::Ed25519).unwrap();
+    (Sshd::start(&[&key.line()], &["ed25519"]), key)
 }
 
 /// `mosh-server` runs the user's login shell; `exec` replaces it with a known one.

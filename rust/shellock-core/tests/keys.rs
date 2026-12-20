@@ -27,23 +27,31 @@ fn write_key(file: &str, contents: &[u8]) {
     std::io::Write::write_all(&mut file, contents).unwrap();
 }
 
+fn export(private_key: &[u8], passphrase: &str, comment: &str) -> Result<String, KeyError> {
+    export_key(
+        private_key.to_vec(),
+        passphrase.to_owned(),
+        comment.to_owned(),
+    )
+}
+
 #[test]
 fn openssh_reads_generated_and_exported_keys() {
     let directory = TempDir::new().unwrap();
     for (spec, algorithm) in SPECS {
-        let key = generate_key(spec, "phone".to_owned()).unwrap();
+        let key = generate_key(spec).unwrap();
         assert_eq!(key.algorithm, algorithm);
-        assert_eq!(key.comment, "phone");
+        assert_eq!(key.comment, "");
         let file = path(directory.path(), algorithm);
         write_key(&file, &key.private_key);
-        assert_eq!(keygen(&["-y", "-f", &file]).trim(), key.public_key.trim());
+        assert_eq!(keygen(&["-y", "-f", &file]).trim(), key.line());
         assert!(keygen(&["-l", "-f", &file]).contains(&key.fingerprint));
 
-        let exported = export_key(key.private_key.clone(), "geheim".to_owned()).unwrap();
+        let exported = export(&key.private_key, "geheim", "phone").unwrap();
         let file = format!("{file}.exported");
         write_key(&file, exported.as_bytes());
         let public = keygen(&["-y", "-P", "geheim", "-f", &file]);
-        assert_eq!(public.trim(), key.public_key.trim());
+        assert_eq!(public.trim(), format!("{} phone", key.line()));
 
         let import = |passphrase: Option<&str>| {
             import_key(exported.clone().into_bytes(), passphrase.map(str::to_owned))
@@ -53,6 +61,19 @@ fn openssh_reads_generated_and_exported_keys() {
         let again = import(Some("geheim")).unwrap();
         assert_eq!(again.fingerprint, key.fingerprint);
         assert_eq!(again.comment, "phone");
+        assert_eq!(again.public_key, key.public_key);
+        // Without the comment, which the app stores by itself.
+        let stored = format!("{file}.stored");
+        write_key(&stored, &again.private_key);
+        assert_eq!(keygen(&["-y", "-f", &stored]).trim(), key.line());
+
+        // Keys stored by earlier versions have a comment of their own.
+        let named = format!("{file}.named");
+        std::fs::copy(path(directory.path(), algorithm), &named).unwrap();
+        keygen(&["-c", "-q", "-C", "old name", "-f", &named]);
+        let exported = export(&std::fs::read(&named).unwrap(), "geheim", "new name").unwrap();
+        let renamed = import_key(exported.into_bytes(), Some("geheim".to_owned())).unwrap();
+        assert_eq!(renamed.comment, "new name");
     }
 }
 
@@ -112,9 +133,9 @@ fn rejects_weak_unsupported_and_damaged_keys() {
     assert_eq!(import(b"hello".to_vec()), Some(KeyError::UnknownFormat));
     assert_eq!(import(vec![0xff; 40]), Some(KeyError::UnknownFormat));
 
-    let weak = generate_key(KeySpec::Rsa { bits: 2048 }, String::new()).err();
+    let weak = generate_key(KeySpec::Rsa { bits: 2048 }).err();
     assert_eq!(weak, Some(KeyError::TooWeak { bits: 2048 }));
-    let key = generate_key(KeySpec::Ed25519, String::new()).unwrap();
-    let unprotected = export_key(key.private_key, String::new()).err();
+    let key = generate_key(KeySpec::Ed25519).unwrap();
+    let unprotected = export(&key.private_key, "", "").err();
     assert_eq!(unprotected, Some(KeyError::EmptyPassphrase));
 }

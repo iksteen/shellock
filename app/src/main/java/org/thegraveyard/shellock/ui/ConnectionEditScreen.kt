@@ -55,6 +55,7 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
     var startup by remember { mutableStateOf<List<Snippet>>(emptyList()) }
     var showErrors by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var addingSnippet by remember { mutableStateOf(false) }
     val canAddToLauncher = remember { container.shortcuts.isSupported }
     val identities by remember { container.database.identities().all() }.collectAsStateWithLifecycle(emptyList())
     val keys by remember { container.database.keys().all() }.collectAsStateWithLifecycle(emptyList())
@@ -194,11 +195,11 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
                 }
             }
         }
-        if (snippets.isEmpty()) {
-            Hint("Create snippets under Snippets to run commands here.")
-        } else {
+        if (startup.isEmpty()) Hint("Snippets that are typed for you once the connection is open.")
+        if (snippets.isNotEmpty()) {
             Choice("Add a snippet", listOf(null) + snippets, null, { if (it != null) startup = startup + it }) { it?.name ?: "Choose…" }
         }
+        OutlinedButton({ addingSnippet = true }, Modifier.fillMaxWidth()) { Text("New snippet") }
 
         if (form.protocol == Protocol.MOSH) {
             SectionTitle("Mosh")
@@ -236,6 +237,11 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
 
         if (id != 0L) {
             TextButton({ confirmDelete = true }) { Text("Delete connection", color = MaterialTheme.colorScheme.error) }
+        }
+    }
+    if (addingSnippet) {
+        SnippetDialog(Snippet(name = "", text = ""), onDismiss = { addingSnippet = false }) {
+            scope.launchReporting(messages) { startup = startup + it.copy(id = container.database.snippets().save(it)) }
         }
     }
     if (confirmDelete) {

@@ -77,7 +77,7 @@ fun SnippetsScreen() {
 }
 
 @Composable
-private fun SnippetDialog(snippet: Snippet, onDismiss: () -> Unit, onDelete: () -> Unit, onSave: (Snippet) -> Unit) {
+fun SnippetDialog(snippet: Snippet, onDismiss: () -> Unit, onDelete: () -> Unit = {}, onSave: (Snippet) -> Unit) {
     var name by remember { mutableStateOf(snippet.name) }
     var text by remember { mutableStateOf(snippet.text) }
     var enter by remember { mutableStateOf(snippet.enter) }

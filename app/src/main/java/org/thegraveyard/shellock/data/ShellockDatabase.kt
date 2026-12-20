@@ -101,8 +101,9 @@ interface SnippetDao {
     @Query("SELECT * FROM snippet ORDER BY name COLLATE NOCASE")
     fun all(): Flow<List<Snippet>>
 
+    /** Returns the ID of a new snippet, and -1 for one that existed. */
     @Upsert
-    suspend fun save(snippet: Snippet)
+    suspend fun save(snippet: Snippet): Long
 
     @Query("DELETE FROM snippet WHERE id = :id")
     suspend fun delete(id: Long)

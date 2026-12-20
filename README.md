@@ -1,5 +1,7 @@
 # Shellock
 
+[![Build and test](https://github.com/iksteen/shellock/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/iksteen/shellock/actions/workflows/build.yml)
+
 ![Shellock: a padlock with a terminal prompt on it](docs/logo.svg)
 
 Shellock is an Android terminal client for **SSH**, **mosh** and **telnet**. It is built for
@@ -99,8 +101,10 @@ Tests:
 
 ```sh
 ./gradlew :app:testDebugUnitTest :termlib:testDebugUnitTest
-rust/test.sh    # needs OpenSSH and mosh-server on this machine
+rust/test.sh    # needs OpenSSH 10.6 or newer and mosh-server 1.4.0 on this machine
 ```
+
+GitHub runs these for every push and pull request, see [`build.yml`](.github/workflows/build.yml).
 
 ## Layout
 

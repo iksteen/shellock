@@ -140,7 +140,7 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
             RouteEditor(
                 ownRoute, isDefault = true, form,
                 others = routing.routes.map { named(it) to it },
-                onBack = { routeEdit = null }, onDelete = null,
+                onBack = { routeEdit = null }, onDelete = null, onNavigate = { navigation.navigate(it) },
             ) { done ->
                 routeEdit = null
                 form = form.copy(host = done.route.host)
@@ -165,6 +165,7 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
                 } else {
                     null
                 },
+                onNavigate = { navigation.navigate(it) },
             ) { done ->
                 routeEdit = null
                 routing = routing.copy(

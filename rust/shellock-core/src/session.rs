@@ -8,6 +8,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, oneshot, watch};
 use zeroize::Zeroizing;
 
+use crate::check;
 use crate::hops::Hop;
 use crate::install;
 use crate::mosh::{self, MoshConfig};
@@ -404,6 +405,23 @@ impl Session {
         Self::start(move |events, _, close| {
             until_closed(close, async move {
                 install::run(config, secrets, hops, &public_key, events).await
+            })
+        })
+    }
+
+    /// Reaches the host through `hops` and, with `log_in`, logs in; then closes. Sends
+    /// `Connected` if that worked.
+    #[uniffi::constructor]
+    pub fn test_route(
+        config: SshConfig,
+        credentials: Credentials,
+        hops: Vec<Hop>,
+        log_in: bool,
+    ) -> Arc<Self> {
+        let secrets = Secrets::from(credentials);
+        Self::start(move |events, _, close| {
+            until_closed(close, async move {
+                check::run(config, secrets, hops, log_in, events).await
             })
         })
     }

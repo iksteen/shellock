@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -374,6 +375,7 @@ private fun HopEditor(initial: RouteHop, isNew: Boolean, onBack: () -> Unit, onD
  * A route of [connection], or with [isDefault] its own host, which is used anywhere else.
  *
  * @param others the connection's other routes, by name, to copy a chain from.
+ * @param onNavigate for links out of a test, such as to the known hosts.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -384,6 +386,7 @@ fun RouteEditor(
     others: List<Pair<String, RouteWithHops>>,
     onBack: () -> Unit,
     onDelete: (() -> Unit)?,
+    onNavigate: (Any) -> Unit,
     onDone: (RouteWithHops) -> Unit,
 ) {
     val container = LocalContainer.current
@@ -397,6 +400,7 @@ fun RouteEditor(
     var typed by remember { mutableStateOf("") }
     var showErrors by remember { mutableStateOf(false) }
     var copying by remember { mutableStateOf(false) }
+    var testing by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     val editing = remember { HopEditing() }
     val network by manager.network.state.collectAsStateWithLifecycle()
@@ -412,6 +416,30 @@ fun RouteEditor(
         problem = manager.routeProblem(routed(), Routing(hops = hops))
     }
 
+    val test = manager.routeTest
+    if (testing && test != null) {
+        fun close() {
+            testing = false
+            manager.endRouteTest()
+        }
+        BackHandler(onBack = ::close)
+        ConnectScreen(test, onClose = ::close, onRetry = { manager.retryRouteTest(test) }, onNavigate = {
+            // Already editing the connection.
+            if (it is EditConnection) close() else onNavigate(it)
+        }) {
+            StepTitle("The route works")
+            val through = if (hops.isEmpty()) "directly" else "through ${hopCount(hops).lowercase()}"
+            Text(
+                if (connection.protocol == Protocol.TELNET) {
+                    "Shellock reached ${test.legs.last().host} $through."
+                } else {
+                    "Shellock reached ${test.legs.last().host} $through and logged in. Nothing was run there."
+                },
+            )
+            Button(::close, Modifier.fillMaxWidth()) { Text("Done") }
+        }
+        return
+    }
     if (showHopEditor(editing, hops) { hops = it }) return
     BackHandler(onBack = onBack)
 
@@ -524,6 +552,12 @@ fun RouteEditor(
         }
         problem?.let { Problem(it) }
 
+        OutlinedButton({
+            showErrors = true
+            if (!valid || problem != null) return@OutlinedButton
+            manager.testRoute(routed(), Routing(hops = hops))
+            testing = true
+        }, Modifier.fillMaxWidth()) { Text("Test this route") }
         if (onDelete != null) {
             TextButton(onDelete) { Text("Delete route", color = MaterialTheme.colorScheme.error) }
         }

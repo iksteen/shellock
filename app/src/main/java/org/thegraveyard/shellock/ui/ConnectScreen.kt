@@ -88,6 +88,7 @@ import org.thegraveyard.shellock.session.Leg
 import org.thegraveyard.shellock.session.NetworkState
 import org.thegraveyard.shellock.session.Question
 import org.thegraveyard.shellock.session.RouteChoice
+import org.thegraveyard.shellock.session.RouteTest
 import org.thegraveyard.shellock.session.SessionState
 import org.thegraveyard.shellock.vault.VaultException
 
@@ -471,7 +472,7 @@ private fun AskUsername(session: ConnectionAttempt) {
     StepTitle("Who do you want to log in as?")
     CodeField(username, { username = it }, "Username", Modifier.focusRequester(rememberInitialFocus()), onDone = ::submit)
     // Installing a key is a single login. Connecting with the key afterwards keeps the username.
-    if (session !is KeyInstallation) SwitchRow(session.saveLabel, "Once the login works", save) { save = it }
+    if (session !is KeyInstallation && session !is RouteTest) SwitchRow(session.saveLabel, "Once the login works", save) { save = it }
     Continue(username.isNotBlank(), ::submit)
 }
 
@@ -484,7 +485,8 @@ private fun AskLogin(session: ConnectionAttempt, question: Question.Prompt, kind
     val installing = session as? KeyInstallation
     val keys = allKeys?.filter { it.id != installing?.key?.id }
     val offerKey = kind.key && (installing == null || !kind.password || !keys.isNullOrEmpty())
-    val canSave = installing == null
+    // A test saves nothing.
+    val canSave = installing == null && session !is RouteTest
     val byKey = offerKey && (session.byKey || !kind.password)
     // Not saveable: that would hand the password to the system.
     var password by remember { mutableStateOf("") }

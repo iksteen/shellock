@@ -156,6 +156,9 @@ class SessionManagerTest {
         ): Session = start().also { it.config = ssh; it.hops = hops }
 
         override fun restoreMosh(snapshot: ByteArray, config: MoshConfig, size: TerminalSize): Session = start()
+
+        override fun testRoute(config: SshConfig, credentials: Credentials, hops: List<Hop>, logIn: Boolean): Session =
+            start().also { it.config = config; it.hops = hops }
     }
 
     private fun manager() = SessionManager(
@@ -512,5 +515,26 @@ class SessionManagerTest {
         settle("failing") { session.isClosed }
         assertEquals("The jump hosts of server.example.org lead back to it", (session.state as SessionState.Closed).detail)
         assertTrue(cores.isEmpty())
+    }
+
+    @Test
+    fun aRouteTestTriesWhatIsEditedAndSavesNothing() {
+        val saved = connection(Protocol.SSH, "saved.example.org")
+        val manager = manager()
+        manager.onForeground()
+        val edited = saved.copy(host = "edited.example.org")
+        manager.testRoute(edited, Routing(hops = listOf(RouteHop(host = "jump.example.org"))))
+        val test = manager.routeTest!!
+        settle("connecting") { test.core != null }
+        assertEquals("edited.example.org", latest.config?.host)
+        assertEquals(listOf("jump.example.org"), latest.hops.map { (it as Hop.Ssh).config.host })
+        latest.emit(SessionEvent.Prompt(1u, PromptKind.Username, "Log in", "", null, listOf(PromptField("Username", true))))
+        settle("asking") { test.question != null }
+        manager.answerUsername(test, "me", save = true)
+        latest.emit(SessionEvent.Connected)
+        settleFully()
+        assertNull(run { database.connections().get(saved.id) }!!.username)
+        manager.endRouteTest()
+        assertNull(manager.routeTest)
     }
 }

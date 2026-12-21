@@ -428,3 +428,43 @@ fn refuses_a_proxy_after_a_jump_host() {
     assert_eq!(reason, CloseReason::Protocol);
     assert_eq!(detail, "a proxy can only be the first hop");
 }
+
+#[test]
+fn tests_a_route_by_logging_in_through_it() {
+    let (servers, key) = servers(2);
+    let session = Session::test_route(
+        servers[1].config(),
+        key_login(&key.private_key),
+        vec![jump(&servers[0], &key)],
+        true,
+    );
+    let mut client = Client::new(session);
+    accept_host_key(&mut client, 0, servers[0].port);
+    accept_host_key(&mut client, 1, servers[1].port);
+    client.expect_connected();
+    assert_eq!(client.expect_closed().0, CloseReason::LocalClose);
+}
+
+#[test]
+fn tests_a_telnet_route_by_reaching_the_host() {
+    let (servers, key) = servers(1);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || listener.accept().is_ok());
+    let config = shellock_core::ssh::SshConfig {
+        host: "127.0.0.1".to_owned(),
+        port,
+        known_host_algorithms: vec![],
+    };
+    let nobody = Credentials {
+        username: None,
+        password: None,
+        private_key: None,
+    };
+    let session = Session::test_route(config, nobody, vec![jump(&servers[0], &key)], false);
+    let mut client = Client::new(session);
+    accept_host_key(&mut client, 0, servers[0].port);
+    client.expect_connected();
+    assert_eq!(client.expect_closed().0, CloseReason::LocalClose);
+    assert!(server.join().unwrap());
+}

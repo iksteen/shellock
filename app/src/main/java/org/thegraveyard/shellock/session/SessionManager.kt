@@ -156,6 +156,7 @@ class SessionManager(
         when (attempt) {
             is TerminalSession -> connect(attempt)
             is KeyInstallation -> retryInstallation(attempt)
+            is RouteTest -> retryRouteTest(attempt)
         }
     }
 
@@ -175,14 +176,17 @@ class SessionManager(
         attempts[attempt.id] = scope.launch {
             val opened = mutableListOf<Credentials>()
             try {
-                val connection = database.connections().get(attempt.connection.id) ?: attempt.connection
+                // A test tries what is being edited, rather than what is saved.
+                val test = attempt as? RouteTest
+                val connection = if (test != null) attempt.connection else database.connections().get(attempt.connection.id) ?: attempt.connection
                 // Edited since the last attempt.
                 if (connection.title != attempt.connection.title) attempt.title = title(connection)
                 attempt.connection = connection
                 val state = network.state.value
                 attempt.network = state
-                attempt.routes = database.connections().routing(connection.id).routes.map { it.route }
-                val plan = plan(connection, state, routeSource, attempt.routeChoice)
+                val source = if (test == null) routeSource else editedRouteSource(connection.id, test.routing)
+                attempt.routes = source.routing(connection.id).routes.map { it.route }
+                val plan = plan(connection, state, source, if (test == null) attempt.routeChoice else RouteChoice.Default)
                 attempt.plan = plan
                 plan.route?.let { attempt.note("Using the route ${it.name.ifBlank { it.host }}") }
                 val login = database.loginFor(connection)
@@ -293,6 +297,29 @@ class SessionManager(
         connector.installKey(ssh, credentials, hops, installation.key.publicLine())
     }
 
+    // Trying a route
+
+    /** At most one at a time. It ends with the screen that shows it. */
+    var routeTest by mutableStateOf<RouteTest?>(null)
+        private set
+
+    /** Tries [connection] with only [routing], which may not be saved yet. */
+    fun testRoute(connection: Connection, routing: Routing) {
+        endRouteTest()
+        routeTest = RouteTest(connection, routing, scope, ::onEvent).also(::retryRouteTest)
+    }
+
+    fun retryRouteTest(test: RouteTest) = attempt(test) { connection, ssh, credentials, hops ->
+        connector.testRoute(ssh, credentials, hops, logIn = connection.protocol != Protocol.TELNET)
+    }
+
+    fun endRouteTest() {
+        val current = routeTest ?: return
+        routeTest = null
+        attempts.remove(current.id)?.cancel()
+        current.dispose()
+    }
+
     fun endInstallation() {
         val current = installation ?: return
         installation = null
@@ -356,7 +383,7 @@ class SessionManager(
             }
 
             is SessionEvent.Connected -> {
-                keepLearned(session)
+                if (session !is RouteTest) keepLearned(session)
                 // Paused while it was still starting, when there was nothing to save yet.
                 if (session is TerminalSession && session.isMosh) pauseIfLate()
             }

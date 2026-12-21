@@ -27,7 +27,7 @@ working in a real Unix shell from a touch keyboard, without being careless with 
 - **A route per network.** A connection can use another host and jump chain on certain Wi-Fi
   networks, on mobile data or with a VPN on, such as directly at home and through a jump host
   elsewhere. Shellock takes the first route that matches, shows which one and why, and lets you
-  pick another for one attempt.
+  pick another for one attempt. "Test this route" tries a route before you save it.
 - **SSH and telnet in the background** are up to you: ask, keep alive, or disconnect. There is a
   global default and a setting per connection.
 - **Snippets** that run when a connection opens, or on demand.

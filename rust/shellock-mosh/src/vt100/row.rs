@@ -354,10 +354,10 @@ impl Row {
                         && prev_pos.col >= self.cols()
                     {
                         if new_pos.col > 0 {
-                            contents.extend(
-                                " ".repeat(usize::from(new_pos.col))
-                                    .as_bytes(),
-                            );
+                            // the cells before it may have contents, which
+                            // did not change
+                            crate::term::MoveTo::new(new_pos)
+                                .write_buf(contents);
                         } else {
                             contents.extend(b" ");
                             crate::term::Backspace.write_buf(contents);
@@ -412,9 +412,7 @@ impl Row {
                 && prev_pos.col >= self.cols()
             {
                 if new_pos.col > 0 {
-                    contents.extend(
-                        " ".repeat(usize::from(new_pos.col)).as_bytes(),
-                    );
+                    crate::term::MoveTo::new(new_pos).write_buf(contents);
                 } else {
                     contents.extend(b" ");
                     crate::term::Backspace.write_buf(contents);

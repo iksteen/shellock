@@ -217,6 +217,20 @@ mod tests {
     }
 
     #[test]
+    fn a_wrapped_line_that_scrolls_keeps_its_start() {
+        let previous = apply(
+            &TerminalState::new(8, 4).unwrap(),
+            b"\x1b[1;7Haaa\x1b[2;4Haaaaba",
+        );
+        let current = apply(&previous, b"\x1b[4;8Hxy");
+        assert_eq!(current.screen().contents(), "a  aaaaba\n       xy");
+        let mut projection = vt100::Parser::new(4, 8, 0);
+        projection.process(&TerminalPainter::full(&previous).unwrap());
+        projection.process(&TerminalPainter::incremental(&previous, &current).unwrap());
+        assert_eq!(projection.screen().contents(), current.screen().contents());
+    }
+
+    #[test]
     fn size_change_forces_a_self_contained_full_repaint() {
         let previous = apply(&TerminalState::new(80, 24).unwrap(), b"old");
         let resize = WireHostDifference {

@@ -1,3 +1,4 @@
+mod clusters;
 mod paint;
 mod state;
 

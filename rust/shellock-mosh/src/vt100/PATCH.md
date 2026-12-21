@@ -19,7 +19,7 @@ movement, and paint agree. `attrs.rs`, `term.rs`, `screen.rs`, and `cell.rs`
 retain and paint SGR blink and hidden attributes and DEC reverse-video mode.
 `mosh-client` rejects malformed UTF-8 before calling this parser.
 In `row.rs`, the difference of a wrapped row no longer writes spaces over the
-unchanged start of the row.
+unchanged start of the row. `screen.rs` has methods to change cells.
 The root crate supplies the original module names and internal reexports; its
 Rustfmt skips these files to keep the imported source easy to compare.
 

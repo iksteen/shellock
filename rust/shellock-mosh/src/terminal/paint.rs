@@ -1,4 +1,5 @@
 use super::TerminalState;
+use super::clusters::{self, Layers};
 use crate::limits::MAX_OUTPUT_CHUNK_BYTES;
 
 const INITIAL_PROFILE_POLICY_RESET: &[u8] = b"\x1b[?1001l\x1b[?1004l\x1b[?1015l";
@@ -12,10 +13,15 @@ pub(crate) struct TerminalPainter;
 
 impl TerminalPainter {
     pub(crate) fn full(state: &TerminalState) -> Result<Vec<u8>, PaintError> {
-        let formatted = state.screen().state_formatted();
-        let mut output = Vec::with_capacity(INITIAL_PROFILE_POLICY_RESET.len() + formatted.len());
-        output.extend_from_slice(INITIAL_PROFILE_POLICY_RESET);
-        output.extend_from_slice(&formatted);
+        let layers = Layers::of(state.screen());
+        let text = layers
+            .as_ref()
+            .map_or(state.screen(), |layers| &layers.text);
+        let mut output = INITIAL_PROFILE_POLICY_RESET.to_vec();
+        output.extend(text.state_formatted());
+        if let Some(layers) = &layers {
+            output.extend(layers.paint());
+        }
         bounded(output)
     }
 
@@ -26,7 +32,7 @@ impl TerminalPainter {
         if previous.screen().size() != current.screen().size() {
             return Self::full(current);
         }
-        bounded(current.screen().state_diff(previous.screen()))
+        bounded(clusters::difference(previous.screen(), current.screen()))
     }
 }
 
@@ -75,6 +81,21 @@ mod tests {
             projection.screen().state_formatted(),
             source.screen().state_formatted()
         );
+    }
+
+    /// Spaces and empty cells look the same.
+    fn assert_looks_like(source: &TerminalState, projection: &vt100::Screen) {
+        let source = source.screen();
+        assert_eq!(projection.cursor_position(), source.cursor_position());
+        let (rows, columns) = source.size();
+        for (row, column) in (0..rows).flat_map(|row| (0..columns).map(move |column| (row, column)))
+        {
+            let cell = |screen: &vt100::Screen| {
+                let cell = screen.cell(row, column).unwrap();
+                (cell.contents().trim_end().to_owned(), *cell.attrs())
+            };
+            assert_eq!(cell(projection), cell(source), "at {row}, {column}");
+        }
     }
 
     #[test]
@@ -133,20 +154,14 @@ mod tests {
         projection.process(&TerminalPainter::full(&initial).unwrap());
         for (previous, current) in [(&initial, &line_start), (&line_start, &after)] {
             projection.process(&TerminalPainter::incremental(previous, current).unwrap());
-            assert_eq!(
-                projection.screen().state_formatted(),
-                current.screen().state_formatted()
-            );
+            assert_looks_like(current, projection.screen());
         }
 
         let continued = apply(&after, b"Z");
         assert_eq!(continued.screen().contents(), "\u{0605}-AFTERZ");
         assert_eq!(continued.screen().cursor_position(), (0, 8));
         projection.process(&TerminalPainter::incremental(&after, &continued).unwrap());
-        assert_eq!(
-            projection.screen().state_formatted(),
-            continued.screen().state_formatted()
-        );
+        assert_looks_like(&continued, projection.screen());
 
         let resize = WireHostDifference {
             operations: vec![WireHostOperation {
@@ -162,7 +177,9 @@ mod tests {
         let resized = continued
             .apply(&TerminalDifference::decode(&resize).unwrap())
             .unwrap();
-        assert_repaints(&resized, &TerminalPainter::full(&resized).unwrap());
+        let mut projection = vt100::Parser::new(25, 81, 0);
+        projection.process(&TerminalPainter::full(&resized).unwrap());
+        assert_looks_like(&resized, projection.screen());
         assert_eq!(resized.screen().cell(0, 0).unwrap().contents(), "\u{0605}");
     }
 

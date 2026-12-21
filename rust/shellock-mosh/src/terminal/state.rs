@@ -97,6 +97,13 @@ impl TerminalState {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_test_output(&self, bytes: &[u8]) -> Self {
+        let mut next = self.clone();
+        next.apply_host_bytes(bytes).unwrap();
+        next
+    }
+
     pub(crate) fn with_predicted_ascii(&self, byte: u8) -> Result<Self, TerminalError> {
         debug_assert!(byte.is_ascii_graphic() || byte == b' ');
         let mut predicted = self.clone();

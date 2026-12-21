@@ -86,6 +86,8 @@ working in a real Unix shell from a touch keyboard, without being careless with 
 - Mosh only synchronizes the visible screen, so scrollback is limited. Use
   [slosh](https://slosh.foo/), `tmux` or `screen` on the server if you need history. Opening the
   keyboard makes the window smaller, and `mosh-server` then drops the bottom rows, with any client.
+- For some emoji, such as flags and those joined from several, mosh counts other columns than newer
+  programs do. The text after them may then be a few columns off, with any client.
 - Copying from `tmux` over mosh needs a line in `~/.tmux.conf`, because `mosh-server` ignores what
   `tmux` sends by itself: `set -as terminal-overrides ',*:Ms=\E]52;c%p1%.0s;%p2%s\007'`
 - Copying the same text twice in a row over mosh reaches the phone once, because `mosh-server` only

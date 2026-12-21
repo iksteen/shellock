@@ -12,4 +12,6 @@
 - `SessionExit::CloseTimedOut` tells a close without an answer apart from a confirmed one.
 - Terminal sequences that the screen does not model no longer end the session; they are ignored
   (upstream rejects, among others, invalid OSC 52 and long combining sequences).
+- `terminal/clusters.rs` paints characters that a terminal may draw wider or narrower than mosh does
+  (flags, emoji with a selector or skin tone, and so on) by themselves, so that they do not move other text.
 - Passes requests to set the clipboard (OSC 52) on, once each, unless mosh-server cut them off.

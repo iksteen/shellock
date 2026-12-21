@@ -91,6 +91,52 @@ impl Screen {
             .set_size(crate::grid::Size { rows, cols });
     }
 
+    /// Moves a cursor that is behind the last column onto it.
+    pub(crate) fn keep_cursor_in_row(&mut self) {
+        self.grid_mut().col_inc_clamp(0);
+    }
+
+    /// Moves the rest of the row to the right, and loses its last cell.
+    pub(crate) fn insert_blank(&mut self, row: u16, col: u16) {
+        let cols = self.grid().size().cols;
+        let mut blank = crate::Cell::new();
+        if let Some(cell) = self.cell(row, col - 1) {
+            blank.set(' ', *cell.attrs());
+        }
+        if let Some(row) = self.grid_mut().drawing_row_mut(row) {
+            row.insert(col, blank);
+            row.truncate(cols);
+        }
+    }
+
+    pub(crate) fn move_cursor_right(&mut self) {
+        self.grid_mut().col_inc_clamp(1);
+    }
+
+    /// Removes a character that modifies the one of a cell.
+    pub(crate) fn remove_from_cell(&mut self, row: u16, col: u16, c: char) {
+        let pos = crate::grid::Pos { row, col };
+        if let Some(cell) = self.grid_mut().drawing_cell_mut(pos) {
+            let old = cell.clone();
+            let mut kept = old.contents().chars().filter(|kept| *kept != c);
+            cell.set(kept.next().unwrap_or(' '), *old.attrs());
+            for c in kept {
+                cell.append(c);
+            }
+        }
+    }
+
+    /// Replaces the contents of cells, but not their attributes.
+    pub(crate) fn fill(&mut self, row: u16, col: u16, width: u16, c: char) {
+        for col in col..col + width {
+            let pos = crate::grid::Pos { row, col };
+            if let Some(cell) = self.grid_mut().drawing_cell_mut(pos) {
+                let attrs = *cell.attrs();
+                cell.set(c, attrs);
+            }
+        }
+    }
+
     /// Returns the current size of the terminal.
     ///
     /// The return value will be (rows, cols).

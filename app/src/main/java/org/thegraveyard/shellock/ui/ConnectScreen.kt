@@ -15,10 +15,12 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -28,6 +30,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -55,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.toClipEntry
@@ -75,10 +80,14 @@ import org.thegraveyard.shellock.core.CloseReason
 import org.thegraveyard.shellock.core.ConnectStep
 import org.thegraveyard.shellock.core.PromptKind
 import org.thegraveyard.shellock.data.Protocol
+import org.thegraveyard.shellock.data.Route
 import org.thegraveyard.shellock.data.SshKey
 import org.thegraveyard.shellock.session.ConnectionAttempt
 import org.thegraveyard.shellock.session.KeyInstallation
+import org.thegraveyard.shellock.session.Leg
+import org.thegraveyard.shellock.session.NetworkState
 import org.thegraveyard.shellock.session.Question
+import org.thegraveyard.shellock.session.RouteChoice
 import org.thegraveyard.shellock.session.SessionState
 import org.thegraveyard.shellock.vault.VaultException
 
@@ -113,15 +122,25 @@ fun ConnectScreen(
                 Modifier.weight(1f).verticalScroll(rememberScrollState()).widthIn(max = 560.dp).fillMaxWidth().padding(24.dp),
                 Arrangement.spacedBy(16.dp),
             ) {
+                RouteLine(session)
                 val steps = session.steps
-                if (steps.size > 1) {
-                    StepTracker(steps, if (session.established) null else session.step, closed != null && !session.established)
+                val legs = session.legs
+                val failed = closed != null && !session.established
+                if (legs.size > 1) {
+                    ChainTracker(session, legs, failed)
+                } else if (steps.size > 1) {
+                    StepTracker(steps, if (session.established) null else session.step, failed)
                 }
                 val question = session.question
                 when {
                     session.established -> done()
                     closed != null -> Failure(session, closed, onRetry, onNavigate)
-                    question != null -> key(question) { Ask(session, question, onClose, onNavigate) }
+                    question != null -> key(question) {
+                        if (legs.size > 1) {
+                            Hint(if (session.hop < session.serverHop) "Jump host ${legs[session.hop].address}" else "Server ${legs.last().address}")
+                        }
+                        Ask(session, question, onClose, onNavigate)
+                    }
                     else -> Progress(session)
                 }
                 ConnectionLog(session)
@@ -140,7 +159,9 @@ private fun Header(session: ConnectionAttempt, closed: Boolean, onClose: () -> U
             if (connection.protocol == Protocol.TELNET) {
                 Text("Telnet · not encrypted", color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
             } else {
-                val target = listOfNotNull(connection.username, connection.address).joinToString("@")
+                // Where the route of this attempt leads.
+                val address = session.plan?.let { connection.copy(host = it.host, port = it.port).address } ?: connection.address
+                val target = listOfNotNull(connection.username, address).joinToString("@")
                 Hint(listOfNotNull(connection.protocol.label, target.takeIf { it != session.title }).joinToString(" · "))
             }
         }
@@ -188,6 +209,114 @@ private fun StepTracker(steps: List<ConnectStep>, current: ConnectStep?, failed:
                 }
                 Text(step.label, color = color, style = MaterialTheme.typography.labelMedium)
             }
+        }
+    }
+}
+
+/** Which route this attempt takes and why, with a way to take another. */
+@Composable
+private fun RouteLine(session: ConnectionAttempt) {
+    val manager = LocalContainer.current.sessions
+    val plan = session.plan ?: return
+    val routes = session.routes
+    if (plan.route == null && routes.isEmpty()) return
+    var choosing by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(plan.route?.let { "Using the route ${it.label}" } ?: "Using the route Anywhere else")
+            val why = if (session.routeChoice == RouteChoice.Automatic) describe(session.network) else "Chosen by hand"
+            Hint(why)
+        }
+        Box {
+            TextButton({ choosing = true }) { Text("Change") }
+            DropdownMenu(choosing, { choosing = false }) {
+                fun pick(choice: RouteChoice) {
+                    choosing = false
+                    manager.changeRoute(session, choice)
+                }
+                DropdownMenuItem({ Text("The route for this network") }, { pick(RouteChoice.Automatic) })
+                routes.forEach { route -> DropdownMenuItem({ Text(route.label) }, { pick(RouteChoice.Chosen(route.id)) }) }
+                DropdownMenuItem({ Text("Anywhere else") }, { pick(RouteChoice.Default) })
+            }
+        }
+    }
+    // Why a Wi-Fi route may not have matched.
+    if (plan.route == null && session.routeChoice == RouteChoice.Automatic && routes.any { it.wifi.isNotEmpty() }) {
+        manager.network.wifiNameProblem?.let { Hint(it) }
+    }
+}
+
+private val Route.label get() = name.ifBlank { host }
+
+/** Where an answer is saved: with a jump host's own login, or the connection's. */
+private val ConnectionAttempt.saveLabel get() = if (hop < serverHop) "Save with this jump host" else "Save with this connection"
+
+private fun describe(network: NetworkState): String {
+    val base = when {
+        network.wifiName != null -> "You're on the Wi-Fi network ${network.wifiName}"
+        network.onWifi -> "You're on Wi-Fi"
+        network.mobile -> "You're on mobile data"
+        else -> "You're on no known network"
+    }
+    return if (network.vpn) "$base, with a VPN" else base
+}
+
+/** The jump hosts, proxies and server of an attempt, each with how far it got. */
+@Composable
+private fun ChainTracker(session: ConnectionAttempt, legs: List<Leg>, failed: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val current = if (session.established) legs.size else session.hop
+    Column(Modifier.fillMaxWidth()) {
+        ChainRow(null, "This phone", describe(session.network), colors.primary, connected = true, monospace = false)
+        legs.forEachIndexed { index, leg ->
+            val (color, detail, mark) = when {
+                index < current -> Triple(colors.primary, leg.kind, ChainMark.DONE)
+                index == current && failed -> Triple(colors.error, "${leg.kind} · ${session.step.label} failed", ChainMark.FAILED)
+                index == current -> Triple(colors.primary, "${leg.kind} · ${session.step.label}…", ChainMark.CURRENT)
+                else -> Triple(colors.outline, leg.kind, ChainMark.WAITING)
+            }
+            ChainRow(mark, leg.address, detail, color, connected = index < legs.lastIndex)
+        }
+    }
+}
+
+private enum class ChainMark { DONE, CURRENT, FAILED, WAITING }
+
+@Composable
+private fun ChainRow(mark: ChainMark?, title: String, detail: String, color: Color, connected: Boolean, monospace: Boolean = true) {
+    val colors = MaterialTheme.colorScheme
+    val state = when (mark) {
+        null, ChainMark.DONE -> "done"
+        ChainMark.CURRENT -> "in progress"
+        ChainMark.FAILED -> "failed"
+        ChainMark.WAITING -> "waiting"
+    }
+    Row(
+        Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = "$title, $detail, $state" },
+        Arrangement.spacedBy(16.dp),
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                Modifier.size(28.dp).border(2.dp, color, CircleShape)
+                    .background(if (mark == ChainMark.DONE || mark == ChainMark.FAILED || mark == null) color else colors.background, CircleShape),
+                Alignment.Center,
+            ) {
+                CompositionLocalProvider(LocalContentColor provides if (mark == ChainMark.FAILED) colors.onError else colors.onPrimary) {
+                    when (mark) {
+                        null, ChainMark.DONE -> AppIcon(R.drawable.ic_check, null, Modifier.size(18.dp))
+                        ChainMark.FAILED -> AppIcon(R.drawable.ic_close, null, Modifier.size(18.dp))
+                        ChainMark.CURRENT -> CircularProgressIndicator(Modifier.size(16.dp), color, strokeWidth = 2.dp)
+                        ChainMark.WAITING -> {}
+                    }
+                }
+            }
+            if (connected) {
+                Box(Modifier.width(2.dp).height(28.dp).background(if (mark == null || mark == ChainMark.DONE) colors.primary else colors.outlineVariant))
+            }
+        }
+        Column(Modifier.weight(1f).padding(top = 2.dp)) {
+            Text(title, fontFamily = if (monospace) FontFamily.Monospace else null)
+            Text(detail, color = if (mark == ChainMark.FAILED) colors.error else colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -342,7 +471,7 @@ private fun AskUsername(session: ConnectionAttempt) {
     StepTitle("Who do you want to log in as?")
     CodeField(username, { username = it }, "Username", Modifier.focusRequester(rememberInitialFocus()), onDone = ::submit)
     // Installing a key is a single login. Connecting with the key afterwards keeps the username.
-    if (session !is KeyInstallation) SwitchRow("Save with this connection", "Once the login works", save) { save = it }
+    if (session !is KeyInstallation) SwitchRow(session.saveLabel, "Once the login works", save) { save = it }
     Continue(username.isNotBlank(), ::submit)
 }
 
@@ -355,6 +484,7 @@ private fun AskLogin(session: ConnectionAttempt, question: Question.Prompt, kind
     val installing = session as? KeyInstallation
     val keys = allKeys?.filter { it.id != installing?.key?.id }
     val offerKey = kind.key && (installing == null || !kind.password || !keys.isNullOrEmpty())
+    val canSave = installing == null
     val byKey = offerKey && (session.byKey || !kind.password)
     // Not saveable: that would hand the password to the system.
     var password by remember { mutableStateOf("") }
@@ -394,17 +524,17 @@ private fun AskLogin(session: ConnectionAttempt, question: Question.Prompt, kind
         }
         KeyChoice(keys, selected) { chosen = it }
         TextButton({ onNavigate(AddKey) }) { Text("Add a key") }
-        if (selected != null && installing == null) {
-            SwitchRow("Use this key from now on", "Saved with this connection once the login works", saveKey) { saveKey = it }
+        if (selected != null && canSave) {
+            SwitchRow("Use this key from now on", "Saved once the login works", saveKey) { saveKey = it }
         }
         Continue(selected != null && !busy) {
-            if (selected != null) submit { container.sessions.answerKey(session, question, selected, saveKey && installing == null) }
+            if (selected != null) submit { container.sessions.answerKey(session, question, selected, saveKey && canSave) }
         }
     } else {
-        val send = { submit { container.sessions.answerPassword(session, question, password, savePassword) } }
+        val send = { submit { container.sessions.answerPassword(session, question, password, savePassword && canSave) } }
         PasswordField(password, { password = it }, "Password", Modifier.focusRequester(rememberInitialFocus()), onDone = send)
-        if (installing == null) {
-            SwitchRow("Save with this connection", "In the vault, once the login works", savePassword) { savePassword = it }
+        if (canSave) {
+            SwitchRow(session.saveLabel, "In the vault, once the login works", savePassword) { savePassword = it }
         }
         Continue(!busy, send)
     }

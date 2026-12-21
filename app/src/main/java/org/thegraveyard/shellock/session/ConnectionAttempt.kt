@@ -1,6 +1,7 @@
 package org.thegraveyard.shellock.session
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -17,8 +18,10 @@ import org.thegraveyard.shellock.core.PromptKind
 import org.thegraveyard.shellock.core.Session
 import org.thegraveyard.shellock.core.SessionEvent
 import org.thegraveyard.shellock.data.Connection
+import org.thegraveyard.shellock.data.HopKind
 import org.thegraveyard.shellock.data.KnownHost
 import org.thegraveyard.shellock.data.Protocol
+import org.thegraveyard.shellock.data.Route
 
 sealed interface SessionState {
     data class Connecting(val message: String) : SessionState
@@ -70,6 +73,16 @@ val Protocol.steps
         Protocol.TELNET -> listOf(ConnectStep.CONNECT)
     }
 
+/**
+ * One stage on the way to the server, as the connect screen shows it: a jump host, a proxy or the
+ * server itself, with the steps it goes through.
+ */
+data class Leg(val host: String, val port: Int, val kind: String, val steps: List<ConnectStep>) {
+    val address get() = "$host : $port"
+}
+
+private val jumpSteps = listOf(ConnectStep.CONNECT, ConnectStep.VERIFY, ConnectStep.LOGIN)
+
 /** What the user entered while connecting and wants to keep, once it turns out to work. */
 class Learned private constructor(
     val username: String?,
@@ -110,11 +123,47 @@ abstract class ConnectionAttempt(
     var state by mutableStateOf<SessionState>(SessionState.Connecting("Connecting…"))
     var question by mutableStateOf<Question?>(null)
 
+    /** The steps on the server itself. */
     abstract val steps: List<ConnectStep>
 
-    /** How far the latest attempt got. */
+    /** How far the latest attempt got: on which [legs] entry, and at which of its steps. */
     var step by mutableStateOf(ConnectStep.CONNECT)
         private set
+    var hop by mutableIntStateOf(0)
+        private set
+
+    /** The route of the latest attempt. Null before it is known. */
+    var plan by mutableStateOf<Plan?>(null)
+
+    /** The network that [plan] was chosen for. */
+    var network by mutableStateOf(NetworkState())
+
+    /** The connection's routes besides its own host, to choose from. */
+    var routes by mutableStateOf<List<Route>>(emptyList())
+
+    /** Which route to take next time. */
+    var routeChoice by mutableStateOf<RouteChoice>(RouteChoice.Automatic)
+
+    /** The jump hosts and proxies of [plan], followed by the server; just the server without a plan. */
+    val legs: List<Leg>
+        get() {
+            val plan = plan
+            val kind = when (connection.protocol) {
+                Protocol.SSH -> "SSH"
+                Protocol.MOSH -> "Mosh"
+                Protocol.TELNET -> "Telnet"
+            }
+            val server = Leg(plan?.host ?: connection.host, plan?.port ?: connection.port, kind, steps)
+            return plan?.steps.orEmpty().map { step ->
+                when (step) {
+                    is Step.Jump -> Leg(step.host, step.port, "SSH jump host", jumpSteps)
+                    is Step.Proxy -> Leg(step.host, step.port, if (step.hop.kind == HopKind.HTTP) "HTTP proxy" else "SOCKS5 proxy", listOf(ConnectStep.CONNECT))
+                }
+            } + server
+        }
+
+    /** The index of the server itself in [legs]. */
+    val serverHop get() = plan?.steps?.size ?: 0
 
     /** Whether that attempt reached its goal, even if it has closed since. */
     var established by mutableStateOf(false)
@@ -125,8 +174,20 @@ abstract class ConnectionAttempt(
     /** The way to log in that the user chose last, also when asked again. */
     var byKey by mutableStateOf(false)
 
-    /** To be saved with the connection. The password is already sealed by the vault. */
-    var learned = Learned()
+    private val learnedByHop = mutableMapOf<Int, Learned>()
+
+    /**
+     * To be saved with the jump host or server of the current [hop]. The password is already
+     * sealed by the vault.
+     */
+    var learned: Learned
+        get() = learnedByHop[hop] ?: Learned()
+        set(value) {
+            learnedByHop[hop] = value
+        }
+
+    /** What was learned on each hop, which is then forgotten here. */
+    fun takeLearned(): Map<Int, Learned> = learnedByHop.toMap().also { learnedByHop.clear() }
 
     /** The user refused access to the local network, which this host seems to need. */
     var localNetworkRefused by mutableStateOf(false)
@@ -142,9 +203,10 @@ abstract class ConnectionAttempt(
     /** Before a new attempt. */
     fun begin() {
         step = ConnectStep.CONNECT
+        hop = 0
         established = false
         question = null
-        learned = Learned()
+        learnedByHop.clear()
         log.clear()
         progress("Connecting…")
     }
@@ -189,6 +251,7 @@ abstract class ConnectionAttempt(
     protected open fun handle(event: SessionEvent) {
         when (event) {
             is SessionEvent.Status -> {
+                hop = event.hop.toInt()
                 step = event.step
                 progress(event.message)
             }
@@ -196,16 +259,20 @@ abstract class ConnectionAttempt(
                 established = true
                 state = SessionState.Connected
             }
-            is SessionEvent.Prompt -> question =
-                Question.Prompt(event.kind, event.title, event.instructions, event.problem, event.fields)
+            is SessionEvent.Prompt -> {
+                hop = event.hop.toInt()
+                question = Question.Prompt(event.kind, event.title, event.instructions, event.problem, event.fields)
+            }
             is SessionEvent.Closed -> {
                 core = null
                 fail(event.detail.replace(osError, "").replaceFirstChar(Char::uppercase), event.reason)
             }
-            is SessionEvent.LoginStepAccepted -> learned = learned.withStepAccepted()
-            is SessionEvent.KeyInstalled, is SessionEvent.Reachable,
-            is SessionEvent.VerifyHostKey, is SessionEvent.Output,
-            -> {}
+            is SessionEvent.LoginStepAccepted -> {
+                hop = event.hop.toInt()
+                learned = learned.withStepAccepted()
+            }
+            is SessionEvent.VerifyHostKey -> hop = event.hop.toInt()
+            is SessionEvent.KeyInstalled, is SessionEvent.Reachable, is SessionEvent.Output -> {}
         }
         onEvent(this, event)
     }
@@ -225,6 +292,12 @@ abstract class ConnectionAttempt(
     fun answerKey(privateKey: ByteArray) {
         question = null
         core?.answerKey(privateKey)
+    }
+
+    /** Ends the connection of the latest attempt without waiting, before another. */
+    fun abandon() {
+        core?.disconnect()
+        core = null
     }
 
     /** Ends the connection; the state changes to closed when that is done. */

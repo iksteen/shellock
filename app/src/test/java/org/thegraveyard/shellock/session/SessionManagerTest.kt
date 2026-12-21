@@ -35,6 +35,7 @@ import org.robolectric.annotation.Config
 import org.thegraveyard.shellock.ActivityGateway
 import org.thegraveyard.shellock.core.CloseReason
 import org.thegraveyard.shellock.core.Credentials
+import org.thegraveyard.shellock.core.Hop
 import org.thegraveyard.shellock.core.HostKey
 import org.thegraveyard.shellock.core.MoshConfig
 import org.thegraveyard.shellock.core.NoHandle
@@ -46,6 +47,10 @@ import org.thegraveyard.shellock.core.SshConfig
 import org.thegraveyard.shellock.core.TerminalSize
 import org.thegraveyard.shellock.data.Connection
 import org.thegraveyard.shellock.data.Protocol
+import org.thegraveyard.shellock.data.Route
+import org.thegraveyard.shellock.data.RouteHop
+import org.thegraveyard.shellock.data.RouteWithHops
+import org.thegraveyard.shellock.data.Routing
 import org.thegraveyard.shellock.data.SettingsStore
 import org.thegraveyard.shellock.data.ShellockDatabase
 import org.thegraveyard.shellock.data.SshKey
@@ -63,6 +68,8 @@ private class FakeSession(private val directory: File) : Session(NoHandle) {
     val typed = mutableListOf<String>()
     var active = false
     var suspended = false
+    var config: SshConfig? = null
+    var hops: List<Hop> = emptyList()
 
     fun emit(event: SessionEvent) {
         if (event is SessionEvent.Connected) active = true
@@ -136,15 +143,17 @@ class SessionManagerTest {
     private val connector = object : Connector() {
         private fun start() = FakeSession(directory).also { cores += it }
 
-        override fun ssh(config: SshConfig, credentials: Credentials, size: TerminalSize, snippets: List<String>): Session = start()
+        override fun ssh(config: SshConfig, credentials: Credentials, hops: List<Hop>, size: TerminalSize, snippets: List<String>): Session =
+            start().also { it.config = config; it.hops = hops }
 
         override fun mosh(
             ssh: SshConfig,
             config: MoshConfig,
             credentials: Credentials,
+            hops: List<Hop>,
             size: TerminalSize,
             snippets: List<String>,
-        ): Session = start()
+        ): Session = start().also { it.config = ssh; it.hops = hops }
 
         override fun restoreMosh(snapshot: ByteArray, config: MoshConfig, size: TerminalSize): Session = start()
     }
@@ -429,5 +438,79 @@ class SessionManagerTest {
         val rejected = login(keyAccepted = false, savePassword = true)
         assertNull(rejected.keyId)
         assertNotNull(rejected.password)
+    }
+
+    // Routes and hops
+
+    private fun routed(routing: Routing): Connection {
+        val connection = Connection(protocol = Protocol.SSH, host = "server.example.org", port = 22)
+        return connection.copy(id = run { database.connections().save(connection, emptyList(), routing) })
+    }
+
+    @Test
+    fun connectsThroughTheHopsOfItsRoute() {
+        val jumpHost = connection(Protocol.MOSH, "saved.example.org")
+        run { database.connections().keepLogin(jumpHost.id, "alex", null, null) }
+        val connection = routed(
+            Routing(
+                hops = listOf(RouteHop(savedConnectionId = jumpHost.id), RouteHop(host = "jump.example.org", port = 2222, username = "deploy")),
+                routes = listOf(RouteWithHops(Route(name = "Office", host = "10.0.0.5", vpn = true), emptyList())),
+            ),
+        )
+        val manager = manager()
+        manager.onForeground()
+        val session = manager.start(connection)
+        assertEquals("server.example.org", latest.config?.host)
+        val hops = latest.hops.map { it as Hop.Ssh }
+        assertEquals(listOf("saved.example.org" to 22, "jump.example.org" to 2222), hops.map { it.config.host to it.config.port.toInt() })
+        assertEquals(listOf("alex", "deploy"), hops.map { it.credentials.username })
+        assertEquals(listOf("saved.example.org", "jump.example.org", "server.example.org"), session.legs.map { it.host })
+        assertEquals(2, session.serverHop)
+        assertEquals(listOf("Office"), session.routes.map { it.name })
+
+        manager.changeRoute(session, RouteChoice.Chosen(session.routes.single().id))
+        settle("reconnecting") { latest.config?.host == "10.0.0.5" }
+        assertTrue(latest.hops.isEmpty())
+        assertEquals(listOf("10.0.0.5"), session.legs.map { it.host })
+    }
+
+    @Test
+    fun aJumpHostHasItsOwnHostKeyAndLogin() {
+        val connection = routed(Routing(hops = listOf(RouteHop(host = "jump.example.org"))))
+        val manager = manager()
+        manager.onForeground()
+        val session = manager.start(connection)
+        val key = HostKey("Jump.Example.org", 22u, "ssh-ed25519", "SHA256:j", "ssh-ed25519 JJJJ")
+        latest.emit(SessionEvent.VerifyHostKey(0u, key))
+        settle("asking") { session.question is Question.NewHostKey }
+        assertEquals(0, session.hop)
+        manager.trustHostKey(session, session.question as Question.NewHostKey)
+        settle("trusting") { latest.hostKeyAnswers == listOf(true) }
+        assertEquals(1, run { database.knownHosts().forHost("jump.example.org", 22) }.size)
+        assertTrue(run { database.knownHosts().forHost("server.example.org", 22) }.isEmpty())
+
+        // A username for the jump host, then one for the server.
+        for ((hop, name) in listOf(0u to "deploy", 1u to "me")) {
+            session.question = null
+            latest.emit(SessionEvent.Prompt(hop, PromptKind.Username, "Log in", "", null, listOf(PromptField("Username", true))))
+            settle("asking") { session.question != null }
+            manager.answerUsername(session, name, save = true)
+        }
+        session.connected()
+        settleFully()
+        assertEquals("deploy", run { database.connections().routing(connection.id) }.hops.single().username)
+        assertEquals("me", run { database.connections().get(connection.id) }!!.username)
+    }
+
+    @Test
+    fun aChainThatCannotWorkIsExplained() {
+        val connection = routed(Routing())
+        run { database.connections().save(connection, emptyList(), Routing(hops = listOf(RouteHop(savedConnectionId = connection.id)))) }
+        val manager = manager()
+        manager.onForeground()
+        val session = manager.open(connection)
+        settle("failing") { session.isClosed }
+        assertEquals("The jump hosts of server.example.org lead back to it", (session.state as SessionState.Closed).detail)
+        assertTrue(cores.isEmpty())
     }
 }

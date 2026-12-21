@@ -24,6 +24,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.thegraveyard.shellock.ActivityGateway
 import org.thegraveyard.shellock.core.Credentials
+import org.thegraveyard.shellock.core.Hop
 import org.thegraveyard.shellock.core.LocalEcho
 import org.thegraveyard.shellock.core.MoshConfig
 import org.thegraveyard.shellock.core.Session
@@ -33,8 +34,10 @@ import org.thegraveyard.shellock.core.TelnetConfig
 import org.thegraveyard.shellock.data.BackgroundPolicy
 import org.thegraveyard.shellock.data.Connection
 import org.thegraveyard.shellock.data.Echo
+import org.thegraveyard.shellock.data.HopKind
 import org.thegraveyard.shellock.data.KnownHost
 import org.thegraveyard.shellock.data.Protocol
+import org.thegraveyard.shellock.data.RouteHop
 import org.thegraveyard.shellock.data.SettingsStore
 import org.thegraveyard.shellock.data.ShellockDatabase
 import org.thegraveyard.shellock.data.Snippet
@@ -133,47 +136,98 @@ class SessionManager(
         connect(session)
     }
 
-    private fun connect(session: TerminalSession) = attempt(session) { connection, ssh, credentials ->
+    private fun connect(session: TerminalSession) = attempt(session) { connection, ssh, credentials, hops ->
         val snippets = database.connections().startupSnippets(connection.id).map(Snippet::typed)
         when (connection.protocol) {
-            Protocol.SSH -> connector.ssh(ssh, credentials, session.size, snippets)
-            Protocol.MOSH -> connector.mosh(ssh, moshConfig(connection), credentials, session.size, snippets)
+            Protocol.SSH -> connector.ssh(ssh, credentials, hops, session.size, snippets)
+            Protocol.MOSH -> connector.mosh(ssh, moshConfig(connection), credentials, hops, session.size, snippets)
             Protocol.TELNET -> {
-                val telnet = TelnetConfig(connection.host, connection.port.toUShort(), connection.telnetAutoLogin)
-                connector.telnet(telnet, credentials, session.size, snippets)
+                val telnet = TelnetConfig(ssh.host, ssh.port, connection.telnetAutoLogin)
+                connector.telnet(telnet, credentials, hops, session.size, snippets)
             }
         }
     }
 
-    private fun attempt(attempt: ConnectionAttempt, start: suspend (Connection, SshConfig, Credentials) -> Session) {
+    /** Connects again, through another route. */
+    fun changeRoute(attempt: ConnectionAttempt, choice: RouteChoice) {
+        attempt.routeChoice = choice
+        attempt.abandon()
+        when (attempt) {
+            is TerminalSession -> connect(attempt)
+            is KeyInstallation -> retryInstallation(attempt)
+        }
+    }
+
+    private val routeSource = object : RouteSource {
+        override suspend fun connection(id: Long) = database.connections().get(id)
+
+        override suspend fun routing(connectionId: Long) = database.connections().routing(connectionId)
+    }
+
+    /**
+     * Starts an attempt on the route for the current network. [start] gets the server's address
+     * and login, and the jump hosts and proxies on the way.
+     */
+    private fun attempt(attempt: ConnectionAttempt, start: suspend (Connection, SshConfig, Credentials, List<Hop>) -> Session) {
         attempt.begin()
         attempts[attempt.id]?.cancel()
         attempts[attempt.id] = scope.launch {
+            val opened = mutableListOf<Credentials>()
             try {
                 val connection = database.connections().get(attempt.connection.id) ?: attempt.connection
                 // Edited since the last attempt.
                 if (connection.title != attempt.connection.title) attempt.title = title(connection)
                 attempt.connection = connection
+                val state = network.state.value
+                attempt.network = state
+                attempt.routes = database.connections().routing(connection.id).routes.map { it.route }
+                val plan = plan(connection, state, routeSource, attempt.routeChoice)
+                attempt.plan = plan
+                plan.route?.let { attempt.note("Using the route ${it.name.ifBlank { it.host }}") }
                 val login = database.loginFor(connection)
-                requestPermissions(attempt)
+                val hopLogins = plan.steps.map { loginFor(it) }
+                requestPermissions(attempt, plan)
                 if (attempt is TerminalSession && connection.protocol == Protocol.MOSH) awaitVaultForMosh(attempt)
-                val known = database.knownHosts().forHost(hostName(connection), connection.port)
-                val ssh = SshConfig(connection.host, connection.port.toUShort(), known.map(KnownHost::algorithm))
+                val ssh = SshConfig(plan.host, plan.port.toUShort(), knownAlgorithms(plan.host, plan.port))
+                val hopConfigs = plan.steps.map { SshConfig(it.host, it.port.toUShort(), knownAlgorithms(it.host, it.port)) }
                 // Last, so that secrets are in memory only briefly.
-                val credentials = login.open(vault)
-                val core = try {
-                    start(connection, ssh, credentials)
-                } finally {
-                    credentials.wipe()
+                val hops = plan.steps.mapIndexed { index, step ->
+                    val credentials = hopLogins[index].open(vault).also(opened::add)
+                    when (step) {
+                        is Step.Jump -> Hop.Ssh(hopConfigs[index], credentials)
+                        is Step.Proxy -> {
+                            val (host, port) = step.host to step.port.toUShort()
+                            val (username, password) = credentials.username to credentials.password
+                            if (step.hop.kind == HopKind.HTTP) Hop.Http(host, port, username, password) else Hop.Socks5(host, port, username, password)
+                        }
+                    }
                 }
+                val credentials = login.open(vault).also(opened::add)
+                val core = start(connection, ssh, credentials, hops)
                 attempt.attach(core)
                 pauseIfLate()
                 SessionService.update(context, this@SessionManager)
+            } catch (e: RouteProblem) {
+                attempt.fail(e.message.orEmpty())
             } catch (e: VaultException) {
                 attempt.fail(e.message.orEmpty())
+            } finally {
+                opened.forEach { it.wipe() }
             }
         }
     }
+
+    private suspend fun knownAlgorithms(host: String, port: Int) =
+        database.knownHosts().forHost(hostName(host), port).map(KnownHost::algorithm)
+
+    /** The login of a jump host or proxy: that of its saved connection, or its own. */
+    private suspend fun loginFor(step: Step): Login = when (step) {
+        is Step.Jump -> database.loginFor(step.saved ?: step.hop!!.asConnection())
+        is Step.Proxy -> Login.of(step.hop.asConnection(), null, null)
+    }
+
+    private fun RouteHop.asConnection() =
+        Connection(protocol = Protocol.SSH, host = host, port = port, identityId = identityId, username = username, password = password, keyId = keyId)
 
     /** Before anything is sent, so that giving up here leaves no mosh-server behind. */
     private suspend fun awaitVaultForMosh(attempt: ConnectionAttempt) {
@@ -219,8 +273,8 @@ class SessionManager(
         installation = KeyInstallation(key, connection, scope, ::onEvent).also(::retryInstallation)
     }
 
-    fun retryInstallation(installation: KeyInstallation) = attempt(installation) { _, ssh, credentials ->
-        connector.installKey(ssh, credentials, installation.key.publicLine())
+    fun retryInstallation(installation: KeyInstallation) = attempt(installation) { _, ssh, credentials, hops ->
+        connector.installKey(ssh, credentials, hops, installation.key.publicLine())
     }
 
     fun endInstallation() {
@@ -247,9 +301,11 @@ class SessionManager(
         },
     )
 
-    private suspend fun requestPermissions(attempt: ConnectionAttempt) {
-        val host = attempt.connection.host
-        if (LocalNetwork.isRestricted && !gateway.hasPermission(LocalNetwork.PERMISSION) && LocalNetwork.contains(host)) {
+    private suspend fun requestPermissions(attempt: ConnectionAttempt, plan: Plan) {
+        // Where this device connects to itself: the first hop, and the server too for mosh.
+        val first = plan.steps.firstOrNull()?.host ?: plan.host
+        val hosts = listOfNotNull(first, plan.host.takeIf { attempt.connection.protocol == Protocol.MOSH })
+        if (LocalNetwork.isRestricted && !gateway.hasPermission(LocalNetwork.PERMISSION) && hosts.any { LocalNetwork.contains(it) }) {
             // Connects even if refused: some local-looking addresses are reached through a VPN.
             attempt.localNetworkRefused = !gateway.requestPermission(LocalNetwork.PERMISSION)
         } else {
@@ -265,7 +321,7 @@ class SessionManager(
         when (event) {
             is SessionEvent.VerifyHostKey -> scope.launch {
                 val core = session.core
-                val known = database.knownHosts().forHost(hostName(session.connection), session.connection.port)
+                val known = database.knownHosts().forHost(hostName(event.key.host), event.key.port.toInt())
                 if (session.core !== core) return@launch
                 when (val verdict = judgeHostKey(known, event.key)) {
                     HostKeyVerdict.Trusted -> {
@@ -300,7 +356,7 @@ class SessionManager(
         val core = session.core
         scope.launch {
             val key = question.key
-            val host = KnownHost(hostName(session.connection), session.connection.port, key.algorithm, key.publicKey, key.fingerprint)
+            val host = KnownHost(hostName(key.host), key.port.toInt(), key.algorithm, key.publicKey, key.fingerprint)
             // Another session may have asked the same question and been answered first.
             val known = database.knownHosts().insertFirst(host)
             if (session.core !== core) return@launch
@@ -311,13 +367,26 @@ class SessionManager(
         }
     }
 
+    /** Saves what was entered for each hop where its login lives. */
     private fun keepLearned(session: ConnectionAttempt) {
-        val learned = session.learned
-        session.learned = Learned()
-        if (learned.isEmpty) return
+        val learned = session.takeLearned().filterValues { !it.isEmpty }
+        if (learned.isEmpty()) return
+        val steps = session.plan?.steps.orEmpty()
+        val connectionId = session.connection.id
         // Only these fields: the connection may have been edited in the meantime.
         scope.launch {
-            database.connections().keepLogin(session.connection.id, learned.username, learned.password, learned.keyId)
+            val connections = database.connections()
+            for ((hop, entered) in learned) {
+                val (username, password, keyId) = Triple(entered.username, entered.password, entered.keyId)
+                when (val step = steps.getOrNull(hop)) {
+                    null -> connections.keepLogin(connectionId, username, password, keyId)
+                    is Step.Jump -> when {
+                        step.saved != null -> connections.keepLogin(step.saved.id, username, password, keyId)
+                        step.hop != null -> connections.keepHopLogin(step.hop.id, username, password, keyId)
+                    }
+                    is Step.Proxy -> {}
+                }
+            }
         }
     }
 
@@ -352,7 +421,9 @@ class SessionManager(
         }
     }
 
-    private fun hostName(connection: Connection) = connection.host.trim().lowercase()
+    private fun hostName(connection: Connection) = hostName(connection.host)
+
+    private fun hostName(host: String) = host.trim().lowercase()
 
     /** Ends a session and removes it. */
     fun close(session: TerminalSession) {
@@ -413,8 +484,10 @@ class SessionManager(
         if (session.core === core) {
             if (session.state == SessionState.Connected) session.state = SessionState.Paused
             if (snapshot != null) {
+                // Where the session is, which a route may have chosen.
                 val connection = session.connection
-                val info = SnapshotInfo(session.id, connection.id, session.title, connection.host, connection.port)
+                val plan = session.plan
+                val info = SnapshotInfo(session.id, connection.id, session.title, plan?.host ?: connection.host, plan?.port ?: connection.port)
                 snapshots.write(info, snapshot)
             }
         }

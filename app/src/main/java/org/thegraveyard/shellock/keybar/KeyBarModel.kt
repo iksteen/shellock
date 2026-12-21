@@ -7,21 +7,22 @@ import kotlinx.serialization.json.Json
 import org.connectbot.terminal.VTermKey
 
 @Serializable
-enum class SpecialKey(val label: String, val code: Int, val repeats: Boolean = false) {
+/** [moves]: moves the cursor or the view, so that modifiers stay on for the next press. */
+enum class SpecialKey(val label: String, val code: Int, val repeats: Boolean = false, val moves: Boolean = false) {
     ESCAPE("Esc", VTermKey.ESCAPE),
     TAB("Tab", VTermKey.TAB),
     ENTER("Enter", VTermKey.ENTER),
     BACKSPACE("⌫", VTermKey.BACKSPACE, true),
     INSERT("Ins", VTermKey.INS),
     DELETE("Del", VTermKey.DEL, true),
-    UP("↑", VTermKey.UP, true),
-    DOWN("↓", VTermKey.DOWN, true),
-    LEFT("←", VTermKey.LEFT, true),
-    RIGHT("→", VTermKey.RIGHT, true),
-    HOME("Home", VTermKey.HOME),
-    END("End", VTermKey.END),
-    PAGE_UP("PgUp", VTermKey.PAGEUP, true),
-    PAGE_DOWN("PgDn", VTermKey.PAGEDOWN, true),
+    UP("↑", VTermKey.UP, true, true),
+    DOWN("↓", VTermKey.DOWN, true, true),
+    LEFT("←", VTermKey.LEFT, true, true),
+    RIGHT("→", VTermKey.RIGHT, true, true),
+    HOME("Home", VTermKey.HOME, moves = true),
+    END("End", VTermKey.END, moves = true),
+    PAGE_UP("PgUp", VTermKey.PAGEUP, true, true),
+    PAGE_DOWN("PgDn", VTermKey.PAGEDOWN, true, true),
     F1("F1", VTermKey.FUNCTION_1),
     F2("F2", VTermKey.FUNCTION_2),
     F3("F3", VTermKey.FUNCTION_3),
@@ -35,6 +36,12 @@ enum class SpecialKey(val label: String, val code: Int, val repeats: Boolean = f
     F11("F11", VTermKey.FUNCTION_11),
     F12("F12", VTermKey.FUNCTION_12),
 }
+
+/**
+ * Whether Ctrl, Alt and Shift that hold for one key stay on after this one: after moving, such as
+ * with Ctrl+→ to skip words, the next press usually wants them too.
+ */
+val KeyAction.keepsModifiers get() = this is KeyAction.Special && key.moves
 
 @Serializable
 enum class StickyKey(val label: String) { CTRL("Ctrl"), ALT("Alt"), SHIFT("Shift") }

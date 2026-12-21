@@ -8,6 +8,14 @@ import org.junit.Test
 
 class KeyBarModelTest {
     @Test
+    fun modifiersStayOnAfterKeysThatMove() {
+        val moving = listOf(SpecialKey.UP, SpecialKey.DOWN, SpecialKey.LEFT, SpecialKey.RIGHT, SpecialKey.HOME, SpecialKey.END, SpecialKey.PAGE_UP, SpecialKey.PAGE_DOWN)
+        assertEquals(moving, SpecialKey.entries.filter { KeyAction.Special(it).keepsModifiers })
+        assertFalse(KeyAction.Text("a").keepsModifiers)
+        assertFalse(KeyAction.Combo("c").keepsModifiers)
+    }
+
+    @Test
     fun theDefaultBarHasTheUsualUnixKeys() {
         val labels = DefaultKeyBar.map(BarKey::label)
         assertTrue(labels.containsAll(listOf("Esc", "Tab", "Ctrl", "Alt", "~")))

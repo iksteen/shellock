@@ -49,6 +49,8 @@ working in a real Unix shell from a touch keyboard, without being careless with 
   (Esc, Tab, Ctrl, Alt, `~` and a keypad) and a button for the session manager.
 - The row is fully customizable. **Long-press** a key for more symbols, like accented letters on
   the Android keyboard.
+- **Ctrl, Alt and Shift** hold for the next key after a tap, and until tapped again after a double
+  tap. They stay on after the arrows, Home/End and PgUp/PgDn, so that Ctrl+→ can skip several words.
 - The **keypad** key (✥) opens and closes a pad with the arrows, Home/End and PgUp/PgDn, laid out as
   on a numeric keypad. You can keep typing while it is open, and the arrows repeat while held. Drag
   its centre to move it; a double tap there puts it back.

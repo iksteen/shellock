@@ -83,6 +83,7 @@ import org.thegraveyard.shellock.data.Protocol
 import org.thegraveyard.shellock.keybar.KeyAction
 import org.thegraveyard.shellock.keybar.KeyBar
 import org.thegraveyard.shellock.keybar.StickyModifiers
+import org.thegraveyard.shellock.keybar.keepsModifiers
 import org.thegraveyard.shellock.session.SessionState
 import org.thegraveyard.shellock.session.TerminalBackground
 import org.thegraveyard.shellock.session.TerminalForeground
@@ -112,7 +113,7 @@ private fun TerminalSession.press(action: KeyAction, modifiers: StickyModifiers)
             write(action.text.replace('\n', '\r'))
         }
     }
-    modifiers.clearTransients()
+    if (!action.keepsModifiers) modifiers.clearTransients()
 }
 
 /** Modifiers as [org.connectbot.terminal.TerminalEmulator.dispatchKey] expects them. */

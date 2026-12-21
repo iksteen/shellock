@@ -99,6 +99,13 @@ impl Grid {
         }
     }
 
+    /// Makes the cursor stay in view when only `rows` rows remain.
+    pub fn drop_rows_above_cursor(&mut self, rows: u16) {
+        let excess = (self.pos.row + 1).saturating_sub(rows);
+        self.rows.drain(..usize::from(excess));
+        self.pos.row -= excess;
+    }
+
     pub fn pos(&self) -> Pos {
         self.pos
     }

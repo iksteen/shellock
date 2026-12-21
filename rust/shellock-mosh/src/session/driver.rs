@@ -187,6 +187,9 @@ pub(crate) struct SessionDriver {
     terminal_states: BTreeMap<u64, TerminalState>,
     prediction: LocalPrediction,
     painted_state: Option<TerminalState>,
+    /// The size in columns and rows that the terminal was last resized to. The server may not know
+    /// of it yet, and never sends anything if the size soon changes back.
+    terminal_size: Option<(u32, u32)>,
     copied: Option<Arc<[u8]>>,
     pub(super) output_requested: bool,
     force_full_repaint: bool,
@@ -310,6 +313,7 @@ impl SessionDriver {
                 terminal_states: parts.terminal_states.clone(),
                 prediction: LocalPrediction::new(prediction_mode),
                 painted_state: None,
+                terminal_size: None,
                 copied: None,
                 output_requested: false,
                 force_full_repaint: false,
@@ -489,6 +493,12 @@ impl SessionDriver {
             }
             SessionCommand::Resize { columns, rows } => {
                 self.advance_client(ClientOperation::Resize { columns, rows }, now_ms)?;
+                self.terminal_size = Some((columns, rows));
+                if self.painted_state.is_some() {
+                    // Resizing moved what the terminal shows.
+                    self.force_full_repaint = true;
+                    self.output_requested = true;
+                }
                 let latest = self.synchronization.remote_latest();
                 let authoritative = self
                     .terminal_states
@@ -1174,15 +1184,17 @@ impl SessionDriver {
     fn emit_output(&mut self, permit: OwnedPermit<Vec<u8>>) -> Result<(), DriverError> {
         let authoritative = self.latest_terminal_state()?;
         let clipboard = authoritative.clipboard().cloned();
-        let current = self.prediction.display(authoritative);
+        let mut current = self.prediction.display(authoritative).clone();
+        if let Some((columns, rows)) = self.terminal_size {
+            current = current.fitted(columns, rows)?;
+        }
         let mut output = if self.force_full_repaint {
-            TerminalPainter::full(current)?
+            TerminalPainter::full(&current)?
         } else if let Some(previous) = &self.painted_state {
-            TerminalPainter::incremental(previous, current)?
+            TerminalPainter::incremental(previous, &current)?
         } else {
-            TerminalPainter::full(current)?
+            TerminalPainter::full(&current)?
         };
-        let painted = current.clone();
         // Not a part of painting the screen, which also happens again for the same state.
         if clipboard != self.copied {
             if let Some(data) = &clipboard {
@@ -1191,7 +1203,7 @@ impl SessionDriver {
             self.copied = clipboard;
         }
         permit.send(output);
-        self.painted_state = Some(painted);
+        self.painted_state = Some(current);
         self.output_requested = false;
         self.force_full_repaint = false;
         Ok(())

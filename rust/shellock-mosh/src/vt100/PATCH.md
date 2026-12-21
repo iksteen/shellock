@@ -8,7 +8,7 @@ checksum `054ff75fb8fa83e609e685106df4faeffdf3a735d3c74ebce97ec557d5d36fd9`.
 The original crate-level `lib.rs` and manifest are omitted because these modules
 are compiled privately within `mosh-client`, not as another package.
 
-The imported modules have local changes in six files. In `perform.rs`, U+FFFD
+The imported modules have local changes in seven files. In `perform.rs`, U+FFFD
 passes to `Screen::text` while C1 characters retain the original unhandled
 callback path. OSC 0/1/2 title fields are rejoined with semicolons before the
 existing callbacks; malformed OSC 52 still follows its rejection path. In
@@ -19,7 +19,9 @@ movement, and paint agree. `attrs.rs`, `term.rs`, `screen.rs`, and `cell.rs`
 retain and paint SGR blink and hidden attributes and DEC reverse-video mode.
 `mosh-client` rejects malformed UTF-8 before calling this parser.
 In `row.rs`, the difference of a wrapped row no longer writes spaces over the
-unchanged start of the row. `screen.rs` has methods to change cells.
+unchanged start of the row, and resizing drops half of a wide character.
+`grid.rs` and `screen.rs` have methods to fit the screen to a terminal of
+another size, and to fill cells.
 The root crate supplies the original module names and internal reexports; its
 Rustfmt skips these files to keep the imported source easy to compare.
 

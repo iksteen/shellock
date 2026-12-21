@@ -91,6 +91,12 @@ impl Screen {
             .set_size(crate::grid::Size { rows, cols });
     }
 
+    /// Resizes the terminal, and keeps the row of the cursor.
+    pub(crate) fn fit(&mut self, rows: u16, cols: u16) {
+        self.grid_mut().drop_rows_above_cursor(rows);
+        self.set_size(rows, cols);
+    }
+
     /// Moves a cursor that is behind the last column onto it.
     pub(crate) fn keep_cursor_in_row(&mut self) {
         self.grid_mut().col_inc_clamp(0);

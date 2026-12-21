@@ -79,6 +79,16 @@ impl TerminalState {
         Ok(next)
     }
 
+    /// What a terminal of another size shows until the server knows of that size.
+    pub(crate) fn fitted(&self, columns: u32, rows: u32) -> Result<Self, TerminalError> {
+        let (rows, columns) = checked_size(columns, rows)?;
+        let mut fitted = self.clone();
+        if fitted.screen.size() != (rows, columns) {
+            fitted.screen.fit(rows, columns);
+        }
+        Ok(fitted)
+    }
+
     pub(crate) const fn screen(&self) -> &vt100::Screen {
         &self.screen
     }
@@ -554,6 +564,26 @@ mod tests {
             let next = copied.apply(&difference(vec![host_bytes(bytes)])).unwrap();
             assert_eq!(next.clipboard(), copied.clipboard());
         }
+    }
+
+    #[test]
+    fn a_smaller_terminal_shows_the_rows_around_the_cursor() {
+        let state = TerminalState::new(6, 4)
+            .unwrap()
+            .with_test_output("one\r\ntwo\r\nthree\u{4e2d}x\r\nfour".as_bytes());
+        assert_eq!(state.screen.contents(), "two\nthree\n中x\nfour");
+        let small = state.fitted(5, 2).unwrap();
+        assert_eq!(small.screen.contents(), "中x\nfour");
+        assert_eq!(small.screen.cursor_position(), (1, 4));
+        // Half of a wide character does not remain.
+        assert_eq!(state.fitted(1, 2).unwrap().screen.contents(), "\nf");
+        let top = state.with_test_output(b"\x1b[1;2H").fitted(8, 2).unwrap();
+        assert_eq!(top.screen.contents(), "two\nthree");
+        assert_eq!(top.screen.cursor_position(), (0, 1));
+        let larger = state.fitted(8, 6).unwrap();
+        assert_eq!(larger.screen.contents(), "two\nthree\n中x\nfour");
+        assert_eq!(larger.screen.size(), (6, 8));
+        assert!(state.fitted(0, 2).is_err());
     }
 
     #[test]

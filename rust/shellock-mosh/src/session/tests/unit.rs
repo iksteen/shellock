@@ -1028,6 +1028,52 @@ fn drain(server: &UdpSocket) {
     while server.try_recv_from(&mut inbound).is_ok() {}
 }
 
+/// As mosh-server reports it: a list of operations, here one that writes `text`.
+fn shows(text: &str) -> Vec<u8> {
+    let field = |tag: u8, data: &[u8]| {
+        let mut field = vec![tag << 3 | 2, u8::try_from(data.len()).unwrap()];
+        field.extend(data);
+        field
+    };
+    field(1, &field(2, &field(4, text.as_bytes())))
+}
+
+#[test]
+fn a_resize_repaints_the_screen_even_if_the_server_never_hears_of_it() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (server, _, mut session, task) = client_of_two_addresses().await;
+        let task = tokio::spawn(task.run());
+        let codec = PacketCodec::new(&SessionKey::new(STOCK_1_4_0_KEY_BYTES));
+        let client = hears(&server, 2).await.unwrap();
+        let mut screen = greeting(1);
+        screen.state_difference = shows("top\r\n\n\n\x1b[24;1Hlast\x1b[2;1H");
+        send_server_instruction(&server, &codec, client, &screen).await;
+        let mut first = vt100::Parser::new(24, 80, 0);
+        first.process(&session.next_output().await.unwrap());
+        assert!(first.screen().contents().ends_with("last"));
+
+        // Nothing answers from here on. What the terminal shows no longer counts.
+        session.resize(60, 10).await.unwrap();
+        let mut smaller = vt100::Parser::new(10, 60, 0);
+        smaller.process(&session.next_output().await.unwrap());
+        assert_eq!(smaller.screen().contents(), "top");
+        session.resize(80, 24).await.unwrap();
+        let mut back = vt100::Parser::new(24, 80, 0);
+        back.process(&session.next_output().await.unwrap());
+        assert_eq!(
+            back.screen().state_formatted(),
+            first.screen().state_formatted()
+        );
+
+        session.cancel();
+        assert_eq!(task.await.unwrap().unwrap(), SessionExit::Cancelled);
+    });
+}
+
 #[test]
 fn moves_to_another_address_and_back_if_nothing_answers_there() {
     let runtime = tokio::runtime::Builder::new_current_thread()

@@ -1,11 +1,16 @@
 package org.thegraveyard.shellock.ui
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -20,7 +25,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import org.thegraveyard.shellock.R
@@ -28,7 +35,12 @@ import org.thegraveyard.shellock.data.BackgroundPolicy
 import org.thegraveyard.shellock.data.Connection
 import org.thegraveyard.shellock.data.Echo
 import org.thegraveyard.shellock.data.Protocol
+import org.thegraveyard.shellock.data.Route
+import org.thegraveyard.shellock.data.RouteHop
+import org.thegraveyard.shellock.data.RouteWithHops
+import org.thegraveyard.shellock.data.Routing
 import org.thegraveyard.shellock.data.Snippet
+import org.thegraveyard.shellock.session.matches
 import org.thegraveyard.shellock.vault.Secret
 
 val BackgroundPolicy.label
@@ -43,6 +55,13 @@ private val portRange = Regex("""\d{1,5}(:\d{1,5})?""")
 private fun validPorts(text: String) = text.isBlank() ||
     portRange.matches(text.trim()) && text.trim().split(':').all { it.toInt() in 1..65535 }
 
+/** Which route is being edited: the connection's own host, or another route; -1 is a new one. */
+private sealed interface RouteEdit {
+    data object Own : RouteEdit
+
+    data class Other(val index: Int) : RouteEdit
+}
+
 @Composable
 fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
     val container = LocalContainer.current
@@ -56,6 +75,11 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
     var showErrors by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var addingSnippet by remember { mutableStateOf(false) }
+    var routing by remember { mutableStateOf(Routing()) }
+    var routeEdit by remember { mutableStateOf<RouteEdit?>(null) }
+    val hopEditing = remember { HopEditing() }
+    /** Connections that jump through this one, which deleting it would break. */
+    var dependents by remember { mutableStateOf<List<Connection>>(emptyList()) }
     val default by container.settings.settings.collectAsStateWithLifecycle()
     val canAddToLauncher = remember { container.shortcuts.isSupported }
     val identities by remember { container.database.identities().all() }.collectAsStateWithLifecycle(emptyList())
@@ -66,6 +90,7 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
         if (loaded != null) return@LaunchedEffect
         val stored = container.database.connections().get(id) ?: Connection()
         startup = container.database.connections().startupSnippets(id)
+        routing = container.database.connections().routing(id)
         form = stored
         port = stored.port.takeIf { it != stored.protocol.defaultPort }?.toString().orEmpty()
         // Last, because it shows the form: what is saved must be complete.
@@ -98,7 +123,7 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
                 // Only wrong when it cannot be seen either.
                 moshPorts = form.moshPorts?.trim()?.ifEmpty { null }?.takeIf { moshPortsValid },
             )
-            val saved = container.database.connections().save(connection, startup.map(Snippet::id))
+            val saved = container.database.connections().save(connection, startup.map(Snippet::id), routing)
             if (connect) {
                 navigation.showSession(container.sessions.open(connection.copy(id = saved)).id)
             } else {
@@ -106,6 +131,50 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
             }
         }
     }
+
+    val ownRoute = RouteWithHops(Route(name = "Anywhere else", host = form.host, port = portNumber ?: form.protocol.defaultPort), routing.hops)
+    val named = { other: RouteWithHops -> other.route.title }
+    when (val edit = routeEdit) {
+        null -> {}
+        RouteEdit.Own -> {
+            RouteEditor(
+                ownRoute, isDefault = true, form,
+                others = routing.routes.map { named(it) to it },
+                onBack = { routeEdit = null }, onDelete = null,
+            ) { done ->
+                routeEdit = null
+                form = form.copy(host = done.route.host)
+                port = done.route.port.takeIf { it != form.protocol.defaultPort }?.toString().orEmpty()
+                routing = routing.copy(hops = done.hops)
+            }
+            return
+        }
+        is RouteEdit.Other -> {
+            val index = edit.index
+            val initial = routing.routes.getOrNull(index)
+                ?: RouteWithHops(Route(port = form.protocol.defaultPort), emptyList())
+            val others = routing.routes.filterIndexed { i, _ -> i != index }.map { named(it) to it } + ("Anywhere else" to ownRoute)
+            RouteEditor(
+                initial, isDefault = false, form, others,
+                onBack = { routeEdit = null },
+                onDelete = if (index >= 0) {
+                    {
+                        routeEdit = null
+                        routing = routing.copy(routes = routing.routes.filterIndexed { i, _ -> i != index })
+                    }
+                } else {
+                    null
+                },
+            ) { done ->
+                routeEdit = null
+                routing = routing.copy(
+                    routes = if (index >= 0) routing.routes.mapIndexed { i, old -> if (i == index) done else old } else routing.routes + done,
+                )
+            }
+            return
+        }
+    }
+    if (showHopEditor(hopEditing, routing.hops) { routing = routing.copy(hops = it) }) return
 
     FormScreen(
         if (id == 0L) "New connection" else "Edit connection",
@@ -128,15 +197,43 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
                 style = MaterialTheme.typography.bodySmall,
             )
         }
-        CodeField(
-            form.host, { form = form.copy(host = it) }, "Host",
-            placeholder = "server.example.org", error = showErrors && form.host.isBlank(), keyboard = KeyboardType.Uri,
-        )
-        CodeField(
-            port, { port = it }, if (form.protocol == Protocol.MOSH) "SSH port" else "Port",
-            placeholder = form.protocol.defaultPort.toString(), error = portNumber == null, keyboard = KeyboardType.Number,
-        )
         NameField(form.name, { form = form.copy(name = it) }, "Name (optional)", form.host)
+        if (routing.routes.isEmpty()) {
+            CodeField(
+                form.host, { form = form.copy(host = it) }, "Host",
+                placeholder = "server.example.org", error = showErrors && form.host.isBlank(), keyboard = KeyboardType.Uri,
+            )
+            CodeField(
+                port, { port = it }, if (form.protocol == Protocol.MOSH) "SSH port" else "Port",
+                placeholder = form.protocol.defaultPort.toString(), error = portNumber == null, keyboard = KeyboardType.Number,
+            )
+            if (routing.hops.isNotEmpty()) SectionTitle("Through")
+            HopChain(routing.hops, "${form.host.ifBlank { "host" }} : ${portNumber ?: form.protocol.defaultPort}", id, hopEditing) {
+                routing = routing.copy(hops = it)
+            }
+            OutlinedButton({ routeEdit = RouteEdit.Other(-1) }, Modifier.fillMaxWidth()) { Text("Use another host on certain networks") }
+        } else {
+            SectionTitle("Where to connect")
+            Hint("Shellock uses the first route that matches the network you're on. Each route has its own host and jump chain.")
+            val network by container.sessions.network.state.collectAsStateWithLifecycle()
+            val current = routing.routes.indexOfFirst { it.route.matches(network) }
+            routing.routes.forEachIndexed { index, route ->
+                RouteCard(
+                    route.route.title, route.route.conditions(), "${route.route.host} : ${route.route.port}", route.hops,
+                    current = index == current,
+                    onMoveUp = if (index > 0) {
+                        { routing = routing.copy(routes = routing.routes.toMutableList().apply { add(index - 1, removeAt(index)) }) }
+                    } else {
+                        null
+                    },
+                ) { routeEdit = RouteEdit.Other(index) }
+            }
+            RouteCard(
+                "Anywhere else", "Any other network, always checked last", "${form.host.ifBlank { "No host yet" }} : ${portNumber ?: form.protocol.defaultPort}",
+                routing.hops, current = current < 0, onMoveUp = null, error = showErrors && form.host.isBlank(),
+            ) { routeEdit = RouteEdit.Own }
+            OutlinedButton({ routeEdit = RouteEdit.Other(-1) }, Modifier.fillMaxWidth()) { Text("Add a route for another network") }
+        }
 
         if (id == 0L) {
             Button({ save(connect = true) }, Modifier.fillMaxWidth()) { Text("Save and connect") }
@@ -144,7 +241,8 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
                 if (form.protocol == Protocol.TELNET) {
                     "Only the host is required."
                 } else {
-                    "Only the host is required. Shellock takes you through the rest, and can save your answers here."
+                    "Only the host is required. Shellock takes you through the rest, and can save your answers here." +
+                        if (routing.isDirect) "" else " Each jump host has its own login, set in its route."
                 },
             )
         }
@@ -249,7 +347,12 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
         }
 
         if (id != 0L) {
-            TextButton({ confirmDelete = true }) { Text("Delete connection", color = MaterialTheme.colorScheme.error) }
+            TextButton({
+                scope.launchReporting(messages) {
+                    dependents = container.database.connections().goingThrough(id).filter { it.id != id }
+                    confirmDelete = true
+                }
+            }) { Text("Delete connection", color = MaterialTheme.colorScheme.error) }
         }
     }
     if (addingSnippet) {
@@ -258,11 +361,48 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
         }
     }
     if (confirmDelete) {
-        ConfirmDialog("Delete connection?", "“${form.title}” will be removed.", "Delete", { confirmDelete = false }) {
+        val broken = if (dependents.isEmpty()) {
+            ""
+        } else {
+            " " + dependents.joinToString(", ") { "“${it.title}”" } + (if (dependents.size == 1) " jumps" else " jump") +
+                " through it, and will not connect until you change that."
+        }
+        ConfirmDialog("Delete connection?", "“${form.title}” will be removed.$broken", "Delete", { confirmDelete = false }) {
             scope.launchReporting(messages) {
                 container.database.connections().delete(id)
                 navigation.popBackStack()
             }
+        }
+    }
+}
+
+/** A route in the list of a connection's routes. */
+@Composable
+private fun RouteCard(
+    title: String,
+    conditions: String,
+    target: String,
+    hops: List<RouteHop>,
+    current: Boolean,
+    onMoveUp: (() -> Unit)?,
+    error: Boolean = false,
+    onClick: () -> Unit,
+) {
+    OutlinedCard(Modifier.fillMaxWidth().clickable(onClickLabel = "Edit route", onClick = onClick)) {
+        Row(Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall)
+                    if (current) Text("  You're on this", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+                }
+                Hint(conditions)
+                Text(
+                    target, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium,
+                    color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                )
+                Hint(hopCount(hops))
+            }
+            if (onMoveUp != null) IconButton(onMoveUp) { AppIcon(R.drawable.ic_up, "Move $title earlier") }
         }
     }
 }

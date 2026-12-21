@@ -16,7 +16,7 @@ What Shellock is and does: see the [README](../README.md). This document covers 
 - Application ID `org.thegraveyard.shellock` (hard to change once published). Licence Apache-2.0.
 - `git init`, with one commit per milestone.
 
-Not in v1: SFTP, port forwarding, agent forwarding, jump hosts, cloud sync, FIDO2 keys.
+Not in v1: SFTP, port forwarding, agent forwarding, cloud sync, FIDO2 keys. Jump hosts, proxies and routes per network came later.
 
 ## Architecture
 

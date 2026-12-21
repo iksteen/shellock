@@ -38,6 +38,7 @@ import org.thegraveyard.shellock.data.HopKind
 import org.thegraveyard.shellock.data.KnownHost
 import org.thegraveyard.shellock.data.Protocol
 import org.thegraveyard.shellock.data.RouteHop
+import org.thegraveyard.shellock.data.Routing
 import org.thegraveyard.shellock.data.SettingsStore
 import org.thegraveyard.shellock.data.ShellockDatabase
 import org.thegraveyard.shellock.data.Snippet
@@ -215,6 +216,21 @@ class SessionManager(
                 opened.forEach { it.wipe() }
             }
         }
+    }
+
+    /** Why [routing], being edited for [connection], could not be used; null if it could. */
+    suspend fun routeProblem(connection: Connection, routing: Routing): String? = try {
+        plan(connection, network.state.value, editedRouteSource(connection.id, routing), RouteChoice.Default)
+        null
+    } catch (e: RouteProblem) {
+        e.message
+    }
+
+    /** The saved routes, except those of [edited], which are [routing]. */
+    private fun editedRouteSource(edited: Long, routing: Routing) = object : RouteSource {
+        override suspend fun connection(id: Long) = routeSource.connection(id)
+
+        override suspend fun routing(connectionId: Long) = if (connectionId == edited) routing else routeSource.routing(connectionId)
     }
 
     private suspend fun knownAlgorithms(host: String, port: Int) =

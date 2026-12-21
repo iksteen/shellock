@@ -21,6 +21,13 @@ working in a real Unix shell from a touch keyboard, without being careless with 
 - **Mosh pauses in the background.** No traffic and no timers while Shellock is not on screen.
   It picks up where it left off when you return, also after a network change or after Android has
   killed the app. For that the session is saved in the vault, which the first mosh connection sets up.
+- **Jump hosts and proxies.** Reach a server through one or more SSH jump hosts, like `ProxyJump`
+  in OpenSSH, or through a SOCKS5 or HTTP proxy as the first hop. A jump host can be another saved
+  connection or have its own login, and each has its own host key check.
+- **A route per network.** A connection can use another host and jump chain on certain Wi-Fi
+  networks, on mobile data or with a VPN on, such as directly at home and through a jump host
+  elsewhere. Shellock takes the first route that matches, shows which one and why, and lets you
+  pick another for one attempt.
 - **SSH and telnet in the background** are up to you: ask, keep alive, or disconnect. There is a
   global default and a setting per connection.
 - **Snippets** that run when a connection opens, or on demand.
@@ -80,6 +87,15 @@ working in a real Unix shell from a touch keyboard, without being careless with 
   sends changes. If you copied something else on the phone in between, that stays on the clipboard.
 - **On Android 17 and newer**, connecting to a device on your local network needs the "Nearby
   devices" permission. Shellock asks for it only when you connect to such a host.
+- **Wi-Fi routes need location access**, because Android only tells apps the name of a Wi-Fi
+  network with it. Shellock asks for it when you add a Wi-Fi route, and uses it for nothing else.
+  Without it, or with location turned off, Wi-Fi routes are not used. Routes for mobile data or a
+  VPN need no permission.
+- **Mosh through jump hosts** only carries the login. Mosh itself then reaches the server
+  directly over UDP, so this device must be able to find the server by its name and reach its mosh
+  ports, even if its SSH port is only reachable through the jump host.
+- When the network changes, mosh sessions continue. SSH and telnet sessions usually end with the old
+  network, and reconnecting picks the route for the new one.
 - If Android kills Shellock while it is on screen, its mosh sessions are lost. Saving their state
   while they are active would risk reusing encryption nonces.
 

@@ -8,6 +8,7 @@ import org.thegraveyard.shellock.data.Protocol
 import org.thegraveyard.shellock.data.Snippet
 import org.thegraveyard.shellock.data.Settings
 import org.thegraveyard.shellock.data.SshKey
+import org.thegraveyard.shellock.ui.nextOpen
 import org.thegraveyard.shellock.ui.webLink
 import org.thegraveyard.shellock.core.HostKey
 import java.net.InetAddress
@@ -106,6 +107,19 @@ class SessionRulesTest {
         assertEquals(11, Settings(fontSize = 12).withFontStep(larger = false).fontSize)
         assertEquals(FontSizes.last, Settings(fontSize = FontSizes.last).withFontStep(larger = true).fontSize)
         assertEquals(FontSizes.first, Settings(fontSize = FontSizes.first).withFontStep(larger = false).fontSize)
+    }
+
+    @Test
+    fun holdingTheSessionsButtonGoesToTheNextOpenSession() {
+        val open = setOf("a", "c", "d")
+        fun next(current: String, sessions: List<String> = listOf("a", "b", "c", "d")) = nextOpen(sessions, current) { it in open }
+        assertEquals("c", next("a"))
+        assertEquals("d", next("c"))
+        assertEquals("a", next("d"))
+        // From a closed session, too.
+        assertEquals("c", next("b"))
+        assertNull(next("a", listOf("a", "b")))
+        assertNull(next("a", listOf("a")))
     }
 
     @Test

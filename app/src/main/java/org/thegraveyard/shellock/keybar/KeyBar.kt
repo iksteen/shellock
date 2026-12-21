@@ -1,6 +1,7 @@
 package org.thegraveyard.shellock.keybar
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -18,10 +19,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -84,6 +87,7 @@ fun KeyBar(
     keyboardShown: Boolean,
     onToggleKeyboard: () -> Unit,
     onSessions: () -> Unit,
+    onNextSession: () -> Unit,
     onAction: (KeyAction) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -95,7 +99,16 @@ fun KeyBar(
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(2.dp)) {
                 keys.forEach { Key(it, modifiers, onAction) }
             }
-            IconButton(onSessions) { AppIcon(R.drawable.ic_sessions, "Sessions") }
+            // An IconButton, which only knows taps. Holding it goes to the next session.
+            Box(
+                Modifier.minimumInteractiveComponentSize().size(40.dp).clip(CircleShape).combinedClickable(
+                    role = Role.Button,
+                    onLongClickLabel = "Next session",
+                    onLongClick = onNextSession,
+                    onClick = onSessions,
+                ),
+                contentAlignment = Alignment.Center,
+            ) { AppIcon(R.drawable.ic_sessions, "Sessions") }
         }
     }
 }

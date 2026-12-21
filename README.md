@@ -13,7 +13,7 @@ working in a real Unix shell from a touch keyboard, without being careless with 
 ## What it does
 
 ### Connections
-- SSH, mosh and telnet, several sessions at once, with a session manager to switch between them.
+- SSH, mosh and telnet, several sessions at once, with a session manager to switch between them. Holding its button goes to the next session.
 - **Connecting is guided, step by step**: connect, verify the server, log in. A host is all you
   have to enter. Shellock asks for the rest when it is needed, lets you choose between a password
   and a key, and saves your answers once they work, if you want. When something fails you see at

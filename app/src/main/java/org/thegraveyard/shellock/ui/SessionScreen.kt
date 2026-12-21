@@ -199,6 +199,12 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
         if (disconnect) container.sessions.close(session)
     }
 
+    val messages = LocalMessages.current
+    fun switchToNext() {
+        val next = nextOpen(container.sessions.sessions.value, session) { !it.isClosed }
+        if (next != null) switchTo(next) else scope.launch { messages.showSnackbar("No other open session") }
+    }
+
     // While connecting, the volume keys keep their usual meaning.
     if (session.established) VolumeKeys { up -> scope.launch { container.settings.update { it.withFontStep(up) } } }
 
@@ -247,6 +253,7 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
                 settings.keyBar, modifiers, keyboardWanted,
                 onToggleKeyboard = { keyboardWanted = !keyboardWanted },
                 onSessions = { sheet = true },
+                onNextSession = ::switchToNext,
                 onAction = { session.press(it, modifiers) },
             )
         }
@@ -317,6 +324,12 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
             },
         )
     }
+}
+
+/** The first open session after [current], starting again at the top of the list after the last. */
+internal fun <T> nextOpen(sessions: List<T>, current: T, isOpen: (T) -> Boolean): T? {
+    val start = sessions.indexOf(current)
+    return (1 until sessions.size).map { sessions[(start + it).mod(sessions.size)] }.firstOrNull { it != current && isOpen(it) }
 }
 
 private var symbols: Typeface? = null

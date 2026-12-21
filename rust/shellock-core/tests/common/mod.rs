@@ -113,6 +113,10 @@ impl Sshd {
                         process,
                     };
                 }
+                // It goes on with only one of its addresses.
+                if log.contains("Address already in use") {
+                    let _ = process.kill();
+                }
                 if process.try_wait().unwrap().is_some() {
                     break;
                 }

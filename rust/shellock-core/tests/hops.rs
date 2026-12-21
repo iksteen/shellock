@@ -119,8 +119,9 @@ fn runs_telnet_through_a_jump_host() {
             .unwrap();
         stream.write_all(b"welcome\r\n").unwrap();
         let mut line = String::new();
-        BufReader::new(stream).read_line(&mut line).unwrap();
-        line
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        // Not closed yet: ending the session is up to the client.
+        (line, stream)
     });
     let config = TelnetConfig {
         host: "127.0.0.1".to_owned(),
@@ -138,7 +139,8 @@ fn runs_telnet_through_a_jump_host() {
     client.expect_connected();
     client.wait_for("welcome");
     client.type_line("hello");
-    assert_eq!(server.join().unwrap().trim_end(), "hello");
+    let (line, _stream) = server.join().unwrap();
+    assert_eq!(line.trim_end(), "hello");
     client.session.disconnect();
     assert_eq!(client.expect_closed().0, CloseReason::LocalClose);
 }

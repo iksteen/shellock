@@ -165,7 +165,7 @@ fn public_graceful_close_has_a_bounded_wait_without_a_peer() {
             .expect("graceful close did not honor its bounded wait")
             .unwrap()
             .unwrap();
-        assert_eq!(exit, SessionExit::LocalClosed);
+        assert_eq!(exit, SessionExit::CloseTimedOut);
         assert!(started.elapsed() >= Duration::from_secs(4));
         assert_eq!(session.state(), SessionState::Closed);
     });

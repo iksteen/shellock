@@ -221,11 +221,17 @@ impl Client {
 
     /// Waits until `text` shows up, and forgets everything up to and including it.
     pub fn wait_for(&mut self, text: &str) {
+        self.read_until(text);
+    }
+
+    /// Like [`Self::wait_for`], and returns what came before `text`.
+    pub fn read_until(&mut self, text: &str) -> String {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             if let Some(index) = self.output.find(text) {
+                let before = self.output[..index].to_owned();
                 self.output.drain(..index + text.len());
-                return;
+                return before;
             }
             match self.event(deadline.saturating_duration_since(Instant::now())) {
                 SessionEvent::Output { data } => {

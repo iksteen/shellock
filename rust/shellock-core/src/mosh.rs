@@ -249,8 +249,16 @@ pub(crate) async fn restore(
             )
             .await
         }
+        Err(_) if *close.borrow() => unconfirmed(),
         Err(error) => describe(error),
     }
+}
+
+fn unconfirmed() -> Ended {
+    ended(
+        CloseReason::LocalCloseUnconfirmed,
+        "mosh-server did not confirm the end of the session and may still be running",
+    )
 }
 
 const TIMED_OUT: &str = "timed out";
@@ -344,6 +352,8 @@ async fn drive(
     }
     match task.await {
         Ok(Ok(SessionExit::RemoteClosed)) => ended(CloseReason::RemoteExit, ""),
+        Ok(Ok(SessionExit::LocalClosed)) => ended(CloseReason::LocalClose, ""),
+        _ if closing => unconfirmed(),
         Ok(Ok(_)) => ended(CloseReason::LocalClose, ""),
         Ok(Err(error)) => describe(error),
         Err(_) => ended(CloseReason::Protocol, "internal error in the mosh session"),

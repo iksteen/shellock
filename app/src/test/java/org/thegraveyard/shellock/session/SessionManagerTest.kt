@@ -17,6 +17,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -64,6 +65,7 @@ private class FakeSession(private val directory: File) : Session(NoHandle) {
     private val events = LinkedBlockingQueue<SessionEvent>()
     val finished = CountDownLatch(1)
     val closes = AtomicInteger()
+    val disconnects = AtomicInteger()
     val hostKeyAnswers = mutableListOf<Boolean>()
     val typed = mutableListOf<String>()
     var active = false
@@ -105,7 +107,10 @@ private class FakeSession(private val directory: File) : Session(NoHandle) {
 
     override fun resize(size: TerminalSize) = use()
 
-    override fun disconnect() = use()
+    override fun disconnect() {
+        use()
+        disconnects.incrementAndGet()
+    }
 
     override fun answerHostKey(accept: Boolean) {
         use()
@@ -134,6 +139,9 @@ class SessionManagerTest {
     private val database = Room.inMemoryDatabaseBuilder(context, ShellockDatabase::class.java).build()
     /** Whether the user cancels the system prompt. */
     private var refuse = false
+
+    /** Whether saved sessions turn out to be unusable. */
+    private var invalid = false
     private val vault = Vault(database.vault(), FakeDeviceKeys(), { _, cipher -> if (refuse) throw VaultException.Cancelled() else cipher })
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val directory by lazy { folder.root.resolve("mosh").apply { mkdirs() } }
@@ -155,7 +163,8 @@ class SessionManagerTest {
             snippets: List<String>,
         ): Session = start().also { it.config = ssh; it.hops = hops }
 
-        override fun restoreMosh(snapshot: ByteArray, config: MoshConfig, size: TerminalSize): Session = start()
+        override fun restoreMosh(snapshot: ByteArray, config: MoshConfig, size: TerminalSize): Session =
+            start().also { if (invalid) it.emit(SessionEvent.Closed(CloseReason.PROTOCOL, "invalid snapshot")) }
 
         override fun testRoute(config: SshConfig, credentials: Credentials, hops: List<Hop>, logIn: Boolean): Session =
             start().also { it.config = config; it.hops = hops }
@@ -371,6 +380,74 @@ class SessionManagerTest {
         assertTrue(files().isEmpty())
         manager.onBackground()
         settle("saving again") { files().size == 1 }
+    }
+
+    /** Everything the manager tells the user from now on. */
+    private fun SessionManager.told() = mutableListOf<String>().also { told -> scope.launch { messages.collect(told::add) } }
+
+    @Test
+    fun closingAMoshSessionTellsWhenItsServerMayStillRun() {
+        val manager = manager()
+        manager.onForeground()
+        val told = manager.told()
+        for ((reason, messages) in listOf(CloseReason.LOCAL_CLOSE to 0, CloseReason.LOCAL_CLOSE_UNCONFIRMED to 1)) {
+            val session = manager.start(connection(Protocol.MOSH)).connected()
+            val core = latest
+            manager.close(session)
+            assertTrue(manager.sessions.value.isEmpty())
+            settle("disconnecting") { core.disconnects.get() > 0 }
+            core.emit(SessionEvent.Closed(reason, ""))
+            settle("closing") { core.closes.get() == 1 }
+            settleFully()
+            assertEquals(messages, told.size)
+        }
+    }
+
+    @Test
+    fun closingASavedSessionEndsItOnTheServer() {
+        run { vault.unlock() }
+        saved(connection(Protocol.MOSH))
+        val before = cores.size
+        val manager = manager()
+        manager.onForeground()
+        val told = manager.told()
+        val session = manager.sessions.value.single()
+
+        // Without the vault nothing can reach the server, so the session stays.
+        run { vault.lock() }
+        refuse = true
+        manager.close(session)
+        settleFully()
+        assertEquals(listOf(session), manager.sessions.value)
+        assertTrue(session.detached)
+        assertEquals(1, files().size)
+
+        refuse = false
+        manager.close(session)
+        manager.close(session)
+        settle("disconnecting") { cores.size > before && latest.disconnects.get() > 0 }
+        assertTrue(manager.sessions.value.isEmpty())
+        assertTrue(files().isEmpty())
+        latest.emit(SessionEvent.Closed(CloseReason.LOCAL_CLOSE, ""))
+        settle("closing") { latest.closes.get() == 1 }
+        assertEquals(before + 1, cores.size)
+        settleFully()
+        assertTrue(told.isEmpty())
+    }
+
+    @Test
+    fun closingASavedSessionThatIsInvalidTellsThatItsServerMayStillRun() {
+        run { vault.unlock() }
+        saved(connection(Protocol.MOSH))
+        val manager = manager()
+        manager.onForeground()
+        val told = manager.told()
+        invalid = true
+        manager.close(manager.sessions.value.single())
+        settle("closing") { latest.closes.get() == 1 && manager.sessions.value.isEmpty() }
+        settleFully()
+        assertEquals(1, told.size)
+        assertTrue(files().isEmpty())
     }
 
     @Test

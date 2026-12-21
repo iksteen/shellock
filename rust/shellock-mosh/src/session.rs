@@ -34,8 +34,11 @@ pub enum SessionState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum SessionExit {
-    /// A locally requested graceful close completed or reached its bounded ACK wait.
+    /// The peer acknowledged a locally requested graceful close.
     LocalClosed,
+    /// A locally requested graceful close reached its bounded ACK wait. The peer may
+    /// still be running.
+    CloseTimedOut,
     /// The authenticated peer requested a graceful close.
     RemoteClosed,
     /// The owning application explicitly cancelled the Session.

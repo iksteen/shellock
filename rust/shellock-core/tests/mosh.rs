@@ -2,12 +2,13 @@
 
 mod common;
 
-use std::time::Duration;
+use std::process::Command;
+use std::time::{Duration, Instant};
 
 use common::{Client, SIZE, Sshd, key_login};
 use shellock_core::keys::{KeyMaterial, KeySpec, generate_key};
 use shellock_core::mosh::{LocalEcho, MoshConfig};
-use shellock_core::session::{CloseReason, Session, TerminalSize};
+use shellock_core::session::{CloseReason, Session, SessionEvent, TerminalSize};
 
 fn mosh_config() -> MoshConfig {
     MoshConfig {
@@ -24,6 +25,61 @@ fn server() -> (Sshd, KeyMaterial) {
 
 /// `mosh-server` runs the user's login shell; `exec` replaces it with a known one.
 const PLAIN_SHELL: &str = "exec env PS1='READY> ' /bin/sh -i\r";
+
+/// Shows the process ID of `mosh-server`, for [`MoshServer::of`].
+const SHOW_SERVER: &str = "echo \"<$PPID>\"\r";
+
+/// The `mosh-server` process of a session. Killed at the end of the test if it is still there.
+struct MoshServer(u32);
+
+impl MoshServer {
+    fn of(client: &mut Client) -> Self {
+        client.wait_for("\"<$PPID>\"");
+        client.wait_for("<");
+        let server = Self(client.read_until(">").parse().unwrap());
+        assert!(server.is_running());
+        server
+    }
+
+    /// Also checks the name, in case the ID was given to another process.
+    fn is_running(&self) -> bool {
+        std::fs::read_to_string(format!("/proc/{}/stat", self.0))
+            .is_ok_and(|stat| stat.contains("(mosh-server)") && !stat.contains(") Z "))
+    }
+
+    fn signal(&self, signal: &str) {
+        let id = self.0.to_string();
+        let status = Command::new("kill").args(["-s", signal, &id]).status();
+        assert!(status.unwrap().success());
+    }
+
+    fn expect_exit(&self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.is_running() {
+            assert!(Instant::now() < deadline, "mosh-server is still running");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for MoshServer {
+    fn drop(&mut self) {
+        if self.is_running() {
+            self.signal("KILL");
+        }
+    }
+}
+
+/// Why the session ended, whether or not it was still connecting.
+fn closed(client: &mut Client) -> CloseReason {
+    loop {
+        match client.next() {
+            SessionEvent::Closed { reason, .. } => return reason,
+            SessionEvent::Connected | SessionEvent::Reachable { .. } => {}
+            other => panic!("expected the end, got {other:?}"),
+        }
+    }
+}
 
 #[test]
 fn pauses_resumes_and_survives_the_loss_of_the_process() {
@@ -94,7 +150,7 @@ fn a_pause_while_starting_gives_a_snapshot_once_connected() {
 #[test]
 fn closing_ends_the_remote_server() {
     let (server, key) = server();
-    let snippets = vec![PLAIN_SHELL.to_owned(), "echo \"<$PPID>\"\r".to_owned()];
+    let snippets = vec![PLAIN_SHELL.to_owned(), SHOW_SERVER.to_owned()];
     let session = Session::connect_mosh(
         server.config(),
         mosh_config(),
@@ -106,11 +162,54 @@ fn closing_ends_the_remote_server() {
     let mut client = Client::new(session);
     client.accept_host_key();
     client.expect_connected();
-    client.wait_for("\"<$PPID>\"");
-    client.wait_for("<");
-    client.wait_for(">");
+    let mosh_server = MoshServer::of(&mut client);
     client.session.disconnect();
     assert_eq!(client.expect_closed().0, CloseReason::LocalClose);
+    mosh_server.expect_exit();
+}
+
+#[test]
+fn closing_a_restored_session_ends_the_remote_server() {
+    let (server, key) = server();
+    let mut client = Client::new(Session::connect_mosh(
+        server.config(),
+        mosh_config(),
+        key_login(&key.private_key),
+        vec![],
+        SIZE,
+        vec![PLAIN_SHELL.to_owned(), SHOW_SERVER.to_owned()],
+    ));
+    client.accept_host_key();
+    client.expect_connected();
+    let mosh_server = MoshServer::of(&mut client);
+    let snapshot = client.session.suspend().unwrap();
+    std::mem::forget(client);
+
+    // At once, as the app does: without waiting until it is connected.
+    let session = Session::restore_mosh(snapshot, mosh_config(), SIZE);
+    session.disconnect();
+    assert_eq!(closed(&mut Client::new(session)), CloseReason::LocalClose);
+    mosh_server.expect_exit();
+}
+
+#[test]
+fn closing_tells_when_the_remote_server_does_not_answer() {
+    let (server, key) = server();
+    let mut client = Client::new(Session::connect_mosh(
+        server.config(),
+        mosh_config(),
+        key_login(&key.private_key),
+        vec![],
+        SIZE,
+        vec![PLAIN_SHELL.to_owned(), SHOW_SERVER.to_owned()],
+    ));
+    client.accept_host_key();
+    client.expect_connected();
+    let mosh_server = MoshServer::of(&mut client);
+    mosh_server.signal("STOP");
+    client.session.disconnect();
+    assert_eq!(closed(&mut client), CloseReason::LocalCloseUnconfirmed);
+    assert!(mosh_server.is_running());
 }
 
 #[test]

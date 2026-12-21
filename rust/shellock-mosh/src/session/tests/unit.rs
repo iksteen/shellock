@@ -516,7 +516,7 @@ fn graceful_close_keeps_its_bound_during_temporary_send_failures() {
                 .await
                 .expect("temporary send failures exceeded the graceful-close bound")
                 .unwrap(),
-            SessionExit::LocalClosed
+            SessionExit::CloseTimedOut
         );
         assert!(started.elapsed() >= Duration::from_millis(3_900));
     });
@@ -548,7 +548,7 @@ fn graceful_close_keeps_its_bound_during_permission_denied_receive_failures() {
                 .await
                 .expect("receive retries exceeded the graceful-close bound")
                 .unwrap(),
-            SessionExit::LocalClosed
+            SessionExit::CloseTimedOut
         );
         assert!(started.elapsed() >= Duration::from_millis(3_900));
     });

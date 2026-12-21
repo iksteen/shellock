@@ -947,7 +947,7 @@ impl SessionDriver {
             }
             let now_ms = self.now_ms()?;
             if now_ms >= deadline_ms {
-                return Ok(SessionExit::LocalClosed);
+                return Ok(SessionExit::CloseTimedOut);
             }
             if now_ms >= next_send_ms {
                 match self.send_shutdown_request(now_ms).await? {

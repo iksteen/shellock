@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -100,6 +101,16 @@ private fun RequestedConnection(container: AppContainer, navigation: NavHostCont
 }
 
 @Composable
+private fun SessionMessages(container: AppContainer, messages: SnackbarHostState) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            container.sessions.messages.collect { messages.showSnackbar(it, duration = SnackbarDuration.Long) }
+        }
+    }
+}
+
+@Composable
 fun App(container: AppContainer) {
     val navigation = rememberNavController()
     val messages = remember { SnackbarHostState() }
@@ -118,6 +129,7 @@ fun App(container: AppContainer) {
             composable<ShowLicense> { LicenseScreen(it.toRoute<ShowLicense>().index, navigation::popBackStack) }
         }
         RequestedConnection(container, navigation, messages)
+        SessionMessages(container, messages)
     }
 }
 

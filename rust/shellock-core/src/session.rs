@@ -78,6 +78,8 @@ pub enum CloseReason {
     RemoteExit,
     /// The app asked for it.
     LocalClose,
+    /// The app asked for it, but `mosh-server` did not confirm it and may still be running.
+    LocalCloseUnconfirmed,
     /// The network connection could not be made or was lost.
     Network,
     AuthenticationFailed,
@@ -336,7 +338,11 @@ impl Session {
             // A separate task, so that a panic still produces a final event.
             let (reason, detail) = match tokio::spawn(task).await {
                 // Closing also cancels a pending question, which can look like a failed login.
-                Ok(_) if *closing.borrow() => ended(CloseReason::LocalClose, ""),
+                Ok((reason, _))
+                    if *closing.borrow() && reason != CloseReason::LocalCloseUnconfirmed =>
+                {
+                    ended(CloseReason::LocalClose, "")
+                }
                 Ok(ended) => ended,
                 Err(_) => ended(CloseReason::Protocol, "internal error in the session"),
             };

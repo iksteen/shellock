@@ -13,16 +13,20 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.thegraveyard.shellock.ActivityGateway
+import org.thegraveyard.shellock.core.CloseReason
 import org.thegraveyard.shellock.core.Credentials
 import org.thegraveyard.shellock.core.Hop
 import org.thegraveyard.shellock.core.LocalEcho
@@ -67,6 +71,17 @@ class SessionManager(
     val restored: StateFlow<Boolean> = _restored.asStateFlow()
 
     private val attempts = mutableMapOf<String, Job>()
+
+    /** Removed mosh sessions whose server has yet to confirm the end. */
+    private val ending = mutableMapOf<String, CompletableDeferred<CloseReason>>()
+
+    /** Saved sessions that are being opened only to end them. */
+    private val opening = mutableSetOf<String>()
+
+    private val _messages = Channel<String>(Channel.BUFFERED)
+
+    /** What to tell the user about sessions that are no longer in the list. */
+    val messages: Flow<String> = _messages.receiveAsFlow()
 
     /** Pausing and resuming must not overlap: a snapshot is used once. */
     private val lifecycle = Mutex()
@@ -388,7 +403,10 @@ class SessionManager(
                 if (session is TerminalSession && session.isMosh) pauseIfLate()
             }
 
-            is SessionEvent.Closed -> SessionService.update(context, this)
+            is SessionEvent.Closed -> {
+                ending.remove(session.id)?.complete(event.reason)
+                SessionService.update(context, this)
+            }
 
             else -> {}
         }
@@ -468,14 +486,83 @@ class SessionManager(
 
     private fun hostName(host: String) = host.trim().lowercase()
 
-    /** Ends a session and removes it. */
+    /** Ends a session and removes it. A saved one stays if the user does not unlock the vault. */
     fun close(session: TerminalSession) {
+        if (session.detached) {
+            closeSaved(session)
+            return
+        }
         attempts.remove(session.id)?.cancel()
         _sessions.update { it - session }
+        // Before it is established, mosh-server ends by itself when nobody connects.
+        val ended = if (session.isMosh && session.established && session.core != null) CompletableDeferred<CloseReason>() else null
+        // At once, because the session can also end by itself before it is told to.
+        if (ended != null) ending[session.id] = ended
         scope.launch {
             lifecycle.withLock { deleteSnapshot(session.id) }
+            if (ended != null) endMosh(session, ended)
             session.dispose()
             SessionService.update(context, this@SessionManager)
+        }
+    }
+
+    /** Waits until the server has confirmed the end, or for a few seconds. */
+    private suspend fun endMosh(session: TerminalSession, ended: CompletableDeferred<CloseReason>) {
+        session.disconnect()
+        val reason = ended.await()
+        if (reason != CloseReason.LOCAL_CLOSE && reason != CloseReason.REMOTE_EXIT) mayStillRun(session)
+    }
+
+    private fun mayStillRun(session: TerminalSession) {
+        _messages.trySend("${session.title} was closed, but mosh-server may still be running on ${session.connection.host}")
+    }
+
+    /** Only the snapshot can tell the server to end, so the session is continued for that. */
+    private fun closeSaved(session: TerminalSession) {
+        if (!opening.add(session.id)) return
+        scope.launch {
+            try {
+                if (!openSaved(session)) return@launch
+            } finally {
+                opening -= session.id
+            }
+            close(session)
+        }
+    }
+
+    /** Returns false if the session must stay, because the vault is still locked. */
+    private suspend fun openSaved(session: TerminalSession): Boolean {
+        try {
+            // Before taking the lock, because pausing other sessions must not wait for the user.
+            vault.unlock()
+        } catch (_: VaultException.Cancelled) {
+            return false
+        } catch (e: VaultException.Failed) {
+            // Such as too many attempts, so it may work later.
+            _messages.trySend(e.message.orEmpty())
+            return false
+        } catch (_: VaultException) {
+            // The snapshot can never be read again, which shows below.
+        }
+        return lifecycle.withLock {
+            if (!session.detached) return@withLock true
+            val snapshot = try {
+                snapshots.take(session.id)
+            } catch (_: VaultException.Cancelled) {
+                return@withLock false
+            } catch (_: VaultException) {
+                null
+            } catch (_: IOException) {
+                null // It may still be on the disk, and must not be used twice.
+            }
+            session.detached = false
+            if (snapshot == null) {
+                mayStillRun(session)
+            } else {
+                session.attach(connector.restoreMosh(snapshot, moshConfig(session.connection), session.size))
+                snapshot.fill(0)
+            }
+            true
         }
     }
 

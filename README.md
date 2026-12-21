@@ -96,6 +96,9 @@ working in a real Unix shell from a touch keyboard, without being careless with 
 - **Mosh through jump hosts** only carries the login. Mosh itself then reaches the server
   directly over UDP, so this device must be able to find the server by its name and reach its mosh
   ports, even if its SSH port is only reachable through the jump host.
+- Closing a mosh session also ends `mosh-server`, for which a session that Android ended may have to
+  be unlocked first. If the server cannot be reached, `mosh-server` keeps running there, and
+  Shellock says so.
 - When the network changes, mosh sessions continue. SSH and telnet sessions usually end with the old
   network, and reconnecting picks the route for the new one.
 - If Android kills Shellock while it is on screen, its mosh sessions are lost. Saving their state

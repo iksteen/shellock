@@ -1,5 +1,6 @@
 package org.thegraveyard.shellock
 
+import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,6 +24,8 @@ class ActivityGateway : Authenticator {
     private var activity: AppCompatActivity? = null
     private var permissionLauncher: ActivityResultLauncher<String>? = null
     private var permissionAnswer: CancellableContinuation<Boolean>? = null
+    private var permissionsLauncher: ActivityResultLauncher<Array<String>>? = null
+    private var permissionsAnswer: CancellableContinuation<Map<String, Boolean>>? = null
     private var authentication: CancellableContinuation<Cipher>? = null
 
     /** Call from `onCreate`, before the activity starts. */
@@ -31,6 +34,10 @@ class ActivityGateway : Authenticator {
         permissionLauncher = activity.registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             permissionAnswer?.resume(granted)
             permissionAnswer = null
+        }
+        permissionsLauncher = activity.registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+            permissionsAnswer?.resume(granted)
+            permissionsAnswer = null
         }
     }
 
@@ -41,6 +48,9 @@ class ActivityGateway : Authenticator {
         // Nobody is left to answer.
         permissionAnswer?.resume(false)
         permissionAnswer = null
+        permissionsLauncher = null
+        permissionsAnswer?.resume(emptyMap())
+        permissionsAnswer = null
         authentication?.resumeWithException(VaultException.Cancelled())
         authentication = null
     }
@@ -59,6 +69,23 @@ class ActivityGateway : Authenticator {
             it.invokeOnCancellation { permissionAnswer = null }
             launcher.launch(permission)
         }
+    }
+
+    /**
+     * Precise location, which Android requires for the name of the Wi-Fi network. It is asked for
+     * together with approximate location, as Android 12 and later want.
+     */
+    suspend fun requestLocation(): Boolean {
+        val precise = Manifest.permission.ACCESS_FINE_LOCATION
+        if (hasPermission(precise)) return true
+        val launcher = permissionsLauncher ?: return false
+        if (permissionsAnswer != null) return false
+        val granted = suspendCancellableCoroutine {
+            permissionsAnswer = it
+            it.invokeOnCancellation { permissionsAnswer = null }
+            launcher.launch(arrayOf(precise, Manifest.permission.ACCESS_COARSE_LOCATION))
+        }
+        return granted[precise] == true
     }
 
     override suspend fun awaitReady() {

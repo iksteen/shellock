@@ -3,8 +3,6 @@ package org.thegraveyard.shellock.session
 import android.Manifest
 import android.app.KeyguardManager
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.Network
 import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -76,7 +74,13 @@ class SessionManager(
             _sessions.update { left + it }
             _restored.value = true
         }
-        watchNetwork()
+    }
+
+    /** The network the device is on, which decides the route of a connection. */
+    val network = NetworkMonitor(context) {
+        scope.launch {
+            sessions.value.filter { it.isMosh && it.state == SessionState.Connected }.forEach { it.core?.networkChanged() }
+        }
     }
 
     /** Null if its connection is gone: that holds the mosh options. */
@@ -473,21 +477,5 @@ class SessionManager(
                 }
             }
         }
-    }
-
-    private fun watchNetwork() {
-        val manager = context.getSystemService(ConnectivityManager::class.java)
-        manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            private var current: Network? = null
-
-            override fun onAvailable(network: Network) {
-                val changed = current != null && current != network
-                current = network
-                if (!changed) return
-                scope.launch {
-                    sessions.value.filter { it.isMosh && it.state == SessionState.Connected }.forEach { it.core?.networkChanged() }
-                }
-            }
-        })
     }
 }

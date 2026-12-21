@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.time.LocalTime
 import kotlin.concurrent.thread
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.thegraveyard.shellock.core.CloseReason
@@ -44,6 +45,12 @@ sealed interface Question {
     data class NewHostKey(val key: HostKey) : Question
 
     data class ChangedHostKey(val key: HostKey, val known: KnownHost) : Question
+
+    /**
+     * Mosh sessions are saved in the vault, to continue after Android has closed the app, so a mosh
+     * connection sets it up first where the device allows one. [problem]: why the last try failed.
+     */
+    data class SetUpVault(val problem: String?) : Question
 
     /** [problem]: why the previous answer did not do. */
     data class Prompt(
@@ -126,6 +133,9 @@ abstract class ConnectionAttempt(
 
     var core: Session? = null
         private set
+
+    /** Completed once the vault is ready, while [Question.SetUpVault] waits for it. */
+    var vaultReady: CompletableDeferred<Unit>? = null
 
     val isClosed get() = state is SessionState.Closed
 

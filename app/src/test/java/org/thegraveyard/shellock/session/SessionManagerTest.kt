@@ -1,5 +1,6 @@
 package org.thegraveyard.shellock.session
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.os.Looper
 import androidx.room.Room
@@ -16,6 +17,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -50,6 +52,7 @@ import org.thegraveyard.shellock.data.SshKey
 import org.thegraveyard.shellock.vault.FakeDeviceKeys
 import org.thegraveyard.shellock.vault.Secret
 import org.thegraveyard.shellock.vault.Vault
+import org.thegraveyard.shellock.vault.VaultException
 
 /** Like the real one it may not be used after it was closed. */
 private class FakeSession(private val directory: File) : Session(NoHandle) {
@@ -122,7 +125,9 @@ class SessionManagerTest {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val database = Room.inMemoryDatabaseBuilder(context, ShellockDatabase::class.java).build()
-    private val vault = Vault(database.vault(), FakeDeviceKeys(), { _, cipher -> cipher })
+    /** Whether the user cancels the system prompt. */
+    private var refuse = false
+    private val vault = Vault(database.vault(), FakeDeviceKeys(), { _, cipher -> if (refuse) throw VaultException.Cancelled() else cipher })
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val directory by lazy { folder.root.resolve("mosh").apply { mkdirs() } }
     private val cores = mutableListOf<FakeSession>()
@@ -232,6 +237,52 @@ class SessionManagerTest {
         assertSame(second, session.core)
         assertFalse(session.isClosed)
         assertEquals(0, second.closes.get())
+    }
+
+    private fun secureDevice() = shadowOf(context.getSystemService(KeyguardManager::class.java)).setIsDeviceSecure(true)
+
+    @Test
+    fun aMoshConnectionSetsUpTheVaultBeforeItSendsAnything() {
+        secureDevice()
+        val manager = manager()
+        manager.onForeground()
+        val session = manager.open(connection(Protocol.MOSH))
+        settle("asking") { session.question is Question.SetUpVault }
+        settleFully()
+        assertTrue(cores.isEmpty())
+
+        refuse = true
+        manager.setUpVault(session)
+        settle("asking again") { (session.question as? Question.SetUpVault)?.problem != null }
+        assertTrue(cores.isEmpty())
+
+        refuse = false
+        manager.setUpVault(session)
+        settle("connecting") { session.core != null }
+        assertNull(session.question)
+        assertTrue(run { vault.canSealForLater.first() })
+
+        // Once is enough, for every mosh connection.
+        val other = manager.start(connection(Protocol.MOSH, "example.net"))
+        assertNull(other.question)
+    }
+
+    @Test
+    fun withoutAScreenLockMoshConnectsWithoutTheVault() {
+        val manager = manager()
+        manager.onForeground()
+        val session = manager.start(connection(Protocol.MOSH))
+        assertNull(session.question)
+        assertFalse(run { vault.canSealForLater.first() })
+    }
+
+    @Test
+    fun otherProtocolsDoNotAskForTheVault() {
+        secureDevice()
+        val manager = manager()
+        manager.onForeground()
+        val session = manager.start(connection(Protocol.SSH))
+        assertNull(session.question)
     }
 
     @Test

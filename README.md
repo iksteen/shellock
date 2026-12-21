@@ -20,7 +20,7 @@ working in a real Unix shell from a touch keyboard, without being careless with 
   which step and why, with a log, and can correct it and try again.
 - **Mosh pauses in the background.** No traffic and no timers while Shellock is not on screen.
   It picks up where it left off when you return, also after a network change or after Android has
-  killed the app.
+  killed the app. For that the session is saved in the vault, which the first mosh connection sets up.
 - **SSH and telnet in the background** are up to you: ask, keep alive, or disconnect. There is a
   global default and a setting per connection.
 - **Snippets** that run when a connection opens, or on demand.

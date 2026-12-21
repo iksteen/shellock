@@ -253,6 +253,7 @@ private fun Ask(session: ConnectionAttempt, question: Question, onClose: () -> U
     when (question) {
         is Question.NewHostKey -> NewHostKey(session, question)
         is Question.ChangedHostKey -> ChangedHostKey(session, question, onClose, onNavigate)
+        is Question.SetUpVault -> SetUpVault(session, question)
         is Question.Prompt -> {
             SecureWindow()
             when (val kind = question.kind) {
@@ -262,6 +263,21 @@ private fun Ask(session: ConnectionAttempt, question: Question, onClose: () -> U
             }
         }
     }
+}
+
+// Connect
+
+@Composable
+private fun SetUpVault(session: ConnectionAttempt, question: Question.SetUpVault) {
+    val manager = LocalContainer.current.sessions
+    StepTitle("Keep mosh sessions safe")
+    Text(
+        "Shellock saves mosh sessions in its vault, so that they continue even after Android has closed the app in the " +
+            "background. Set up the vault once with your fingerprint, face or screen lock. It covers all your mosh " +
+            "connections, and the passwords and keys you save.",
+    )
+    question.problem?.let { Problem(it) }
+    Button({ manager.setUpVault(session) }, Modifier.fillMaxWidth()) { Text("Set up the vault") }
 }
 
 // Verify

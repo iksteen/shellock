@@ -441,9 +441,6 @@ private fun SessionSheet(
     onDismiss: () -> Unit,
 ) {
     val container = LocalContainer.current
-    val messages = LocalMessages.current
-    val scope = rememberCoroutineScope()
-    val canSaveSessions by container.vault.canSealForLater.collectAsStateWithLifecycle(null)
     val sessions by container.sessions.sessions.collectAsStateWithLifecycle()
     val snippets by remember { container.database.snippets().all() }.collectAsStateWithLifecycle(emptyList())
     val mouse by session.emulator.mouseMode.collectAsStateWithLifecycle()
@@ -497,14 +494,6 @@ private fun SessionSheet(
                     Box(Modifier.padding(horizontal = 16.dp)) {
                         SwitchRow("Use touch as a mouse", "Switch off to select text while a program uses the mouse", session.mouseEnabled) {
                             session.mouseEnabled = it
-                        }
-                    }
-                }
-                if (session.isMosh && canSaveSessions == false) {
-                    action("Set up the vault", "To keep this session even if Android closes Shellock in the background") {
-                        scope.launchReporting(messages) {
-                            container.vault.unlock()
-                            onDismiss()
                         }
                     }
                 }

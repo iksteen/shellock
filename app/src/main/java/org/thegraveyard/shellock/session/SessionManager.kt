@@ -1,6 +1,7 @@
 package org.thegraveyard.shellock.session
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
@@ -10,12 +11,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.IOException
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -149,6 +152,7 @@ class SessionManager(
                 attempt.connection = connection
                 val login = database.loginFor(connection)
                 requestPermissions(attempt)
+                if (attempt is TerminalSession && connection.protocol == Protocol.MOSH) awaitVaultForMosh(attempt)
                 val known = database.knownHosts().forHost(hostName(connection), connection.port)
                 val ssh = SshConfig(connection.host, connection.port.toUShort(), known.map(KnownHost::algorithm))
                 // Last, so that secrets are in memory only briefly.
@@ -163,6 +167,39 @@ class SessionManager(
                 SessionService.update(context, this@SessionManager)
             } catch (e: VaultException) {
                 attempt.fail(e.message.orEmpty())
+            }
+        }
+    }
+
+    /** Before anything is sent, so that giving up here leaves no mosh-server behind. */
+    private suspend fun awaitVaultForMosh(attempt: ConnectionAttempt) {
+        if (vault.canSealForLater.first()) return
+        // Without a screen lock there can be no vault; the session then only pauses.
+        if (context.getSystemService(KeyguardManager::class.java)?.isDeviceSecure != true) return
+        val ready = CompletableDeferred<Unit>()
+        attempt.vaultReady = ready
+        attempt.question = Question.SetUpVault(null)
+        try {
+            ready.await()
+        } finally {
+            attempt.vaultReady = null
+        }
+        attempt.question = null
+    }
+
+    /** The answer to [Question.SetUpVault]: shows the system prompt. */
+    fun setUpVault(attempt: ConnectionAttempt) {
+        val ready = attempt.vaultReady ?: return
+        scope.launch {
+            try {
+                vault.unlock()
+                ready.complete(Unit)
+            } catch (_: VaultException.NoScreenLock) {
+                attempt.note("Without a screen lock this session cannot be saved")
+                ready.complete(Unit)
+            } catch (e: VaultException) {
+                val problem = if (e is VaultException.Cancelled) "Cancelled. Mosh connections continue once the vault is set up." else e.message
+                if (attempt.vaultReady === ready) attempt.question = Question.SetUpVault(problem)
             }
         }
     }

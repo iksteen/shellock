@@ -61,7 +61,6 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
     val identities by remember { container.database.identities().all() }.collectAsStateWithLifecycle(emptyList())
     val keys by remember { container.database.keys().all() }.collectAsStateWithLifecycle(emptyList())
     val snippets by remember { container.database.snippets().all() }.collectAsStateWithLifecycle(emptyList())
-    val canSaveSessions by container.vault.canSealForLater.collectAsStateWithLifecycle(null)
 
     LaunchedEffect(id) {
         if (loaded != null) return@LaunchedEffect
@@ -210,11 +209,7 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
 
         if (form.protocol == Protocol.MOSH) {
             SectionTitle("Mosh")
-            Hint("Mosh pauses when Shellock goes to the background and continues when you return.")
-            if (canSaveSessions == false) {
-                Hint("To also continue after Android has closed Shellock, the session has to be saved in the vault, which is not set up for that yet.")
-                TextButton({ scope.launchReporting(messages) { container.vault.unlock() } }) { Text("Set up the vault") }
-            }
+            Hint("Mosh pauses when Shellock goes to the background and continues when you return, even after Android has closed Shellock in between: the session is then saved in the vault.")
             CodeField(
                 form.moshServer.orEmpty(), { form = form.copy(moshServer = it) }, "Server command",
                 placeholder = "mosh-server",

@@ -17,6 +17,7 @@ fn install(server: &Sshd, login: &KeyMaterial, public_key: &str) -> Client {
     let mut client = Client::new(Session::install_key(
         server.config(),
         credentials,
+        vec![],
         public_key.to_owned(),
     ));
     client.accept_host_key();
@@ -52,7 +53,7 @@ fn an_installed_key_can_log_in() {
     assert_eq!(authorized_keys(&server), expected);
 
     let credentials = key_login(&new.private_key);
-    let session = Session::connect_ssh(server.config(), credentials, SIZE, vec![]);
+    let session = Session::connect_ssh(server.config(), credentials, vec![], SIZE, vec![]);
     let mut client = Client::new(session);
     client.accept_host_key();
     client.expect_connected();
@@ -140,7 +141,7 @@ fn explains_what_went_wrong() {
     let two = format!("{}\n{}", old.line(), key().line());
     for wrong in ["", "nonsense", &two] {
         let credentials = key_login(&old.private_key);
-        let session = Session::install_key(server.config(), credentials, wrong.to_owned());
+        let session = Session::install_key(server.config(), credentials, vec![], wrong.to_owned());
         let (_, detail) = Client::new(session).expect_closed();
         assert_eq!(detail, "this is not a public key");
     }

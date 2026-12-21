@@ -8,6 +8,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, oneshot, watch};
 use zeroize::Zeroizing;
 
+use crate::hops::Hop;
 use crate::install;
 use crate::mosh::{self, MoshConfig};
 use crate::ssh::{self, SshConfig};
@@ -116,13 +117,21 @@ pub enum SessionEvent {
     /// Bytes for the terminal.
     Output { data: Vec<u8> },
     /// Progress worth showing while connecting. Never contains secrets.
-    Status { step: ConnectStep, message: String },
+    ///
+    /// `hop` in this and other events: which jump host or proxy it is about, from 0, in the
+    /// order of the route; the host itself has the number after the last hop.
+    Status {
+        hop: u32,
+        step: ConnectStep,
+        message: String,
+    },
     /// The shell is usable.
     Connected,
     /// Answer with `Session::answer_host_key`.
-    VerifyHostKey { key: HostKey },
+    VerifyHostKey { hop: u32, key: HostKey },
     /// Answer with `Session::answer_prompt`.
     Prompt {
+        hop: u32,
         kind: PromptKind,
         title: String,
         instructions: String,
@@ -131,7 +140,7 @@ pub enum SessionEvent {
         fields: Vec<PromptField>,
     },
     /// The server accepted the last way to log in, but wants another one in addition.
-    LoginStepAccepted,
+    LoginStepAccepted { hop: u32 },
     /// `Session::install_key` only: the key is in place, and may have been before.
     KeyInstalled {
         already: bool,
@@ -182,6 +191,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) struct Events {
     sender: mpsc::Sender<SessionEvent>,
     pending: PendingAnswer,
+    /// What the events of a connection attempt are about; see [`SessionEvent::Status`].
+    hop: u32,
 }
 
 impl Events {
@@ -194,9 +205,23 @@ impl Events {
         self.send(SessionEvent::Output { data: data.into() }).await;
     }
 
+    /// The same stream, for the events about hop `index`.
+    pub(crate) fn at_hop(&self, index: usize) -> Self {
+        Self {
+            hop: u32::try_from(index).unwrap_or(u32::MAX),
+            ..self.clone()
+        }
+    }
+
     pub(crate) async fn status(&self, step: ConnectStep, message: impl Into<String>) {
         let message = message.into();
-        self.send(SessionEvent::Status { step, message }).await;
+        let hop = self.hop;
+        self.send(SessionEvent::Status { hop, step, message }).await;
+    }
+
+    pub(crate) async fn login_step_accepted(&self) {
+        let hop = self.hop;
+        self.send(SessionEvent::LoginStepAccepted { hop }).await;
     }
 
     async fn ask(&self, question: SessionEvent) -> Option<Answer> {
@@ -208,7 +233,8 @@ impl Events {
 
     pub(crate) async fn verify_host_key(&self, key: HostKey) -> bool {
         matches!(
-            self.ask(SessionEvent::VerifyHostKey { key }).await,
+            self.ask(SessionEvent::VerifyHostKey { hop: self.hop, key })
+                .await,
             Some(Answer::HostKey(true))
         )
     }
@@ -224,6 +250,7 @@ impl Events {
     ) -> Option<Vec<String>> {
         let expected = fields.len();
         let question = SessionEvent::Prompt {
+            hop: self.hop,
             kind,
             title: title.into(),
             instructions: instructions.into(),
@@ -249,6 +276,7 @@ impl Events {
             echo: false,
         };
         let question = SessionEvent::Prompt {
+            hop: self.hop,
             kind: PromptKind::Login { password, key },
             title: title.into(),
             instructions: String::new(),
@@ -299,6 +327,7 @@ impl Session {
         let events = Events {
             sender: event_sender,
             pending: pending.clone(),
+            hop: 0,
         };
         let closing = close_receiver.clone();
         let task = task(events.clone(), command_receiver, close_receiver);
@@ -351,13 +380,14 @@ impl Session {
     pub fn connect_ssh(
         config: SshConfig,
         credentials: Credentials,
+        hops: Vec<Hop>,
         size: TerminalSize,
         snippets: Vec<String>,
     ) -> Arc<Self> {
         let secrets = Secrets::from(credentials);
         Self::start(move |events, commands, close| {
             until_closed(close, async move {
-                ssh::run(config, secrets, size, snippets, events, commands).await
+                ssh::run(config, secrets, hops, size, snippets, events, commands).await
             })
         })
     }
@@ -367,12 +397,13 @@ impl Session {
     pub fn install_key(
         config: SshConfig,
         credentials: Credentials,
+        hops: Vec<Hop>,
         public_key: String,
     ) -> Arc<Self> {
         let secrets = Secrets::from(credentials);
         Self::start(move |events, _, close| {
             until_closed(close, async move {
-                install::run(config, secrets, &public_key, events).await
+                install::run(config, secrets, hops, &public_key, events).await
             })
         })
     }
@@ -381,28 +412,33 @@ impl Session {
     pub fn connect_telnet(
         config: TelnetConfig,
         credentials: Credentials,
+        hops: Vec<Hop>,
         size: TerminalSize,
         snippets: Vec<String>,
     ) -> Arc<Self> {
         let secrets = Secrets::from(credentials);
         Self::start(move |events, commands, close| {
             until_closed(close, async move {
-                telnet::run(config, secrets, size, snippets, events, commands).await
+                telnet::run(config, secrets, hops, size, snippets, events, commands).await
             })
         })
     }
 
+    /// With `hops`, the host must also be found from this device: mosh reaches it directly.
     #[uniffi::constructor]
     pub fn connect_mosh(
         ssh: SshConfig,
         mosh: MoshConfig,
         credentials: Credentials,
+        hops: Vec<Hop>,
         size: TerminalSize,
         snippets: Vec<String>,
     ) -> Arc<Self> {
         let secrets = Secrets::from(credentials);
         Self::start(move |events, commands, close| {
-            mosh::run(ssh, mosh, secrets, size, snippets, events, commands, close)
+            mosh::run(
+                ssh, mosh, secrets, hops, size, snippets, events, commands, close,
+            )
         })
     }
 

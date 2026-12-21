@@ -32,6 +32,7 @@ fn pauses_resumes_and_survives_the_loss_of_the_process() {
         server.config(),
         mosh_config(),
         key_login(&key.private_key),
+        vec![],
         SIZE,
         vec![PLAIN_SHELL.to_owned(), "X=kept\r".to_owned()],
     );
@@ -72,7 +73,8 @@ fn pauses_resumes_and_survives_the_loss_of_the_process() {
 fn a_pause_while_starting_gives_a_snapshot_once_connected() {
     let (server, key) = server();
     let login = key_login(&key.private_key);
-    let session = Session::connect_mosh(server.config(), mosh_config(), login, SIZE, vec![]);
+    let session =
+        Session::connect_mosh(server.config(), mosh_config(), login, vec![], SIZE, vec![]);
     let mut client = Client::new(session);
     client.accept_host_key();
     assert!(client.session.suspend().is_none(), "nothing to save yet");
@@ -97,6 +99,7 @@ fn closing_ends_the_remote_server() {
         server.config(),
         mosh_config(),
         key_login(&key.private_key),
+        vec![],
         SIZE,
         snippets,
     );
@@ -118,7 +121,7 @@ fn explains_a_missing_mosh_server() {
         ..mosh_config()
     };
     let login = key_login(&key.private_key);
-    let session = Session::connect_mosh(server.config(), config, login, SIZE, vec![]);
+    let session = Session::connect_mosh(server.config(), config, login, vec![], SIZE, vec![]);
     let mut client = Client::new(session);
     client.accept_host_key();
     let (reason, detail) = client.expect_closed();

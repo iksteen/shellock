@@ -5,6 +5,7 @@ use std::time::Duration;
 use russh::keys::PublicKey;
 use tokio::time::timeout;
 
+use crate::hops::Hop;
 use crate::session::{CloseReason, ConnectStep, Ended, Events, Secrets, SessionEvent, ended};
 use crate::ssh::{self, SshConfig};
 
@@ -41,6 +42,7 @@ echo shellock:added
 pub(crate) async fn run(
     config: SshConfig,
     secrets: Secrets,
+    hops: Vec<Hop>,
     public_key: &str,
     events: Events,
 ) -> Ended {
@@ -50,11 +52,12 @@ pub(crate) async fn run(
         Ok(key) if !line.chars().any(char::is_control) => key,
         _ => return ended(CloseReason::Protocol, "this is not a public key"),
     };
-    let connection = match ssh::connect(&config, secrets, Some(&key), &events).await {
+    let host_events = events.at_hop(hops.len());
+    let connection = match ssh::connect(&config, secrets, hops, Some(&key), &events).await {
         Ok(connection) => connection,
         Err(reason) => return reason,
     };
-    events
+    host_events
         .status(
             ConnectStep::Install,
             "Adding the key to ~/.ssh/authorized_keys…",
@@ -82,7 +85,7 @@ pub(crate) async fn run(
         }
     };
     // The server may ignore the file, for example because of its permissions.
-    events
+    host_events
         .status(
             ConnectStep::Install,
             "Asking the server whether it accepts the key…",

@@ -380,7 +380,7 @@ class SessionManagerTest {
         val connection = connection(Protocol.SSH)
         val key = HostKey("example.org", 22u, "ssh-ed25519", "SHA256:x", "ssh-ed25519 AAAA")
         val sessions = List(2) { manager.start(connection) }
-        cores.forEach { it.emit(SessionEvent.VerifyHostKey(key)) }
+        cores.forEach { it.emit(SessionEvent.VerifyHostKey(0u, key)) }
         settle { sessions.all { it.question is Question.NewHostKey } }
         sessions.forEach { manager.trustHostKey(it, it.question as Question.NewHostKey) }
         settle("answering") { cores.all { it.hostKeyAnswers == listOf(true) } }
@@ -388,6 +388,7 @@ class SessionManagerTest {
     }
 
     private val loginQuestion = SessionEvent.Prompt(
+        0u,
         PromptKind.Login(password = true, key = true), "Log in", "", null, listOf(PromptField("Password", false)),
     )
 
@@ -409,7 +410,7 @@ class SessionManagerTest {
         val session = manager.start(connection)
         val first = session.nextQuestion()
         run { manager.answerKey(session, first, key, save = true) }
-        if (keyAccepted) latest.emit(SessionEvent.LoginStepAccepted)
+        if (keyAccepted) latest.emit(SessionEvent.LoginStepAccepted(0u))
         val second = session.nextQuestion()
         run { manager.answerPassword(session, second, "secret", savePassword) }
         session.connected()

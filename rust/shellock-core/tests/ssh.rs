@@ -25,8 +25,13 @@ fn logs_in_with_every_key_type() {
     let public: Vec<_> = lines.iter().map(String::as_str).collect();
     let server = Sshd::start(&public, &["ed25519"]);
     for key in &keys {
-        let session =
-            Session::connect_ssh(server.config(), key_login(&key.private_key), SIZE, vec![]);
+        let session = Session::connect_ssh(
+            server.config(),
+            key_login(&key.private_key),
+            vec![],
+            SIZE,
+            vec![],
+        );
         let mut client = Client::new(session);
         client.accept_host_key();
         client.expect_connected();
@@ -59,7 +64,8 @@ fn verifies_every_host_key_type_and_prefers_the_known_one() {
     ] {
         let mut config = server.config();
         config.known_host_algorithms = vec![known.to_owned()];
-        let session = Session::connect_ssh(config, key_login(&key.private_key), SIZE, vec![]);
+        let session =
+            Session::connect_ssh(config, key_login(&key.private_key), vec![], SIZE, vec![]);
         let mut client = Client::new(session);
         let host_key = client.accept_host_key();
         client.expect_connected();
@@ -92,7 +98,13 @@ fn verifies_every_host_key_type_and_prefers_the_known_one() {
 fn refusing_the_host_key_sends_no_credentials() {
     let key = generate_key(KeySpec::Ed25519).unwrap();
     let server = Sshd::start(&[&key.line()], &["ed25519"]);
-    let session = Session::connect_ssh(server.config(), key_login(&key.private_key), SIZE, vec![]);
+    let session = Session::connect_ssh(
+        server.config(),
+        key_login(&key.private_key),
+        vec![],
+        SIZE,
+        vec![],
+    );
     let mut client = Client::new(session);
     assert!(matches!(client.next(), SessionEvent::VerifyHostKey { .. }));
     client.session.answer_host_key(false);
@@ -105,8 +117,13 @@ fn resizes_and_runs_snippets_in_order() {
     let key = generate_key(KeySpec::Ed25519).unwrap();
     let server = Sshd::start(&[&key.line()], &["ed25519"]);
     let snippets = vec!["X=one\r".to_owned(), "echo \"<$X>\"; X=two\r".to_owned()];
-    let session =
-        Session::connect_ssh(server.config(), key_login(&key.private_key), SIZE, snippets);
+    let session = Session::connect_ssh(
+        server.config(),
+        key_login(&key.private_key),
+        vec![],
+        SIZE,
+        snippets,
+    );
     let mut client = Client::new(session);
     client.accept_host_key();
     client.expect_connected();
@@ -128,7 +145,13 @@ fn resizes_and_runs_snippets_in_order() {
 fn large_transfers_in_both_directions_do_not_stall() {
     let key = generate_key(KeySpec::Ed25519).unwrap();
     let server = Sshd::start(&[&key.line()], &["ed25519"]);
-    let session = Session::connect_ssh(server.config(), key_login(&key.private_key), SIZE, vec![]);
+    let session = Session::connect_ssh(
+        server.config(),
+        key_login(&key.private_key),
+        vec![],
+        SIZE,
+        vec![],
+    );
     let mut client = Client::new(session);
     client.accept_host_key();
     client.expect_connected();
@@ -152,9 +175,9 @@ fn reports_connection_problems() {
         password: None,
         private_key: None,
     };
-    let refused = Session::connect_ssh(config("127.0.0.1", 1), nobody(), SIZE, vec![]);
+    let refused = Session::connect_ssh(config("127.0.0.1", 1), nobody(), vec![], SIZE, vec![]);
     assert_eq!(Client::new(refused).expect_closed().0, CloseReason::Network);
-    let unknown = Session::connect_ssh(config("host.invalid", 22), nobody(), SIZE, vec![]);
+    let unknown = Session::connect_ssh(config("host.invalid", 22), nobody(), vec![], SIZE, vec![]);
     let (reason, detail) = Client::new(unknown).expect_closed();
     assert_eq!(reason, CloseReason::Network);
     assert_eq!(detail, "cannot find host host.invalid");
@@ -163,6 +186,7 @@ fn reports_connection_problems() {
     let mut client = Client::new(Session::connect_ssh(
         server.config(),
         nobody(),
+        vec![],
         SIZE,
         vec![],
     ));
@@ -180,7 +204,13 @@ fn reports_connection_problems() {
     let (reason, detail) = client.expect_closed();
     assert_eq!(reason, CloseReason::AuthenticationFailed);
     assert_eq!(detail, "the server did not accept the key");
-    let wrong = Session::connect_ssh(server.config(), key_login(&key.private_key), SIZE, vec![]);
+    let wrong = Session::connect_ssh(
+        server.config(),
+        key_login(&key.private_key),
+        vec![],
+        SIZE,
+        vec![],
+    );
     let mut client = Client::new(wrong);
     client.accept_host_key();
     assert!(matches!(
@@ -198,7 +228,13 @@ fn reports_connection_problems() {
 fn a_dying_server_ends_the_session() {
     let key = generate_key(KeySpec::Ed25519).unwrap();
     let server = Sshd::start(&[&key.line()], &["ed25519"]);
-    let session = Session::connect_ssh(server.config(), key_login(&key.private_key), SIZE, vec![]);
+    let session = Session::connect_ssh(
+        server.config(),
+        key_login(&key.private_key),
+        vec![],
+        SIZE,
+        vec![],
+    );
     let mut client = Client::new(session);
     client.accept_host_key();
     client.expect_connected();

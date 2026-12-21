@@ -7,12 +7,13 @@ use std::time::Duration;
 
 use russh::client::{self, AuthResult, Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::{Algorithm, EcdsaCurve, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKey};
-use russh::{ChannelMsg, Disconnect, MethodKind, Preferred, cipher, kex, mac};
+use russh::{ChannelMsg, ChannelOpenFailure, Disconnect, MethodKind, Preferred, cipher, kex, mac};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 use zeroize::Zeroizing;
 
+use crate::hops::{self, BoxStream, Chain, Hop};
 use crate::session::{
     CloseReason, Command, ConnectStep, Ended, Events, HostKey, LoginAnswer, PromptField,
     PromptKind, Secrets, SessionEvent, TerminalSize, ended,
@@ -20,7 +21,7 @@ use crate::session::{
 use crate::startup::Startup;
 
 const TERM: &str = "xterm-256color";
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const KEEPALIVE: Duration = Duration::from_secs(30);
 /// Passwords or one-time codes the user may try per connection.
 const INTERACTIVE_ATTEMPTS: u32 = 3;
@@ -180,12 +181,48 @@ pub(crate) async fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, Ende
 pub(crate) struct Connection {
     handle: Handle<Client>,
     outcome: Arc<Mutex<Outcome>>,
-    /// The address that was actually reached.
-    pub(crate) peer: IpAddr,
+    host: String,
+    /// The address that was actually reached, if this device connected directly.
+    pub(crate) peer: Option<IpAddr>,
     username: String,
+    /// The hops on the way to this server, closed together with it.
+    chain: Chain,
 }
 
 impl Connection {
+    pub(crate) fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// A tunnel from this server to `host`.
+    pub(crate) async fn tunnel(&self, host: &str, port: u16) -> Result<BoxStream, Ended> {
+        let channel = self
+            .handle
+            .channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0)
+            .await
+            .map_err(|error| {
+                let via = self.host();
+                let detail = match error {
+                    russh::Error::ChannelOpenFailure(reason) => {
+                        let why = match reason {
+                            ChannelOpenFailure::AdministrativelyProhibited => {
+                                "it does not allow tunnels".to_owned()
+                            }
+                            ChannelOpenFailure::ConnectFailed => "it could not connect".to_owned(),
+                            ChannelOpenFailure::Other { reason, .. } if !reason.is_empty() => {
+                                reason
+                            }
+                            other => format!("{other:?}"),
+                        };
+                        format!("{via} did not open a tunnel to {host}, port {port}: {why}")
+                    }
+                    other => format!("{via}: {other}"),
+                };
+                ended(CloseReason::Network, detail)
+            })?;
+        Ok(Box::new(channel.into_stream()))
+    }
+
     fn lost(&self, fallback: impl Into<String>) -> Ended {
         let recorded = self
             .outcome
@@ -198,7 +235,14 @@ impl Connection {
         )
     }
 
+    /// Also closes the hops on the way.
     pub(crate) async fn disconnect(&self) {
+        self.disconnect_alone().await;
+        self.chain.close().await;
+    }
+
+    /// Only this connection, for a hop, which has no hops of its own.
+    pub(crate) async fn disconnect_alone(&self) {
         let _ = self
             .handle
             .disconnect(Disconnect::ByApplication, "", "")
@@ -240,32 +284,49 @@ impl Connection {
     }
 }
 
+/// Connects through `hops` and logs in.
 ///
 /// `installing` is a key that the server need not know yet: refusing it is no problem.
 pub(crate) async fn connect(
     config: &SshConfig,
     secrets: Secrets,
+    hops: Vec<Hop>,
     installing: Option<&PublicKey>,
     events: &Events,
 ) -> Result<Connection, Ended> {
-    events
-        .status(
-            ConnectStep::Connect,
-            format!("Connecting to {}…", config.host),
-        )
-        .await;
-    let stream = connect_tcp(&config.host, config.port).await?;
-    let peer = stream
-        .peer_addr()
-        .map_err(|error| ended(CloseReason::Network, error.to_string()))?
-        .ip()
-        .to_canonical();
-    events
-        .status(
-            ConnectStep::Connect,
-            format!("Connected to {peer}, port {}", config.port),
-        )
-        .await;
+    let index = hops.len();
+    let reached = hops::reach(hops, &config.host, config.port, events).await?;
+    let events = events.at_hop(index);
+    match handshake(
+        reached.stream,
+        reached.peer,
+        config,
+        secrets,
+        installing,
+        &events,
+    )
+    .await
+    {
+        Ok(mut connection) => {
+            connection.chain = reached.chain;
+            Ok(connection)
+        }
+        Err(reason) => {
+            reached.chain.close().await;
+            Err(reason)
+        }
+    }
+}
+
+/// Checks the server's identity on a stream that is already open, and logs in.
+pub(crate) async fn handshake(
+    stream: BoxStream,
+    peer: Option<IpAddr>,
+    config: &SshConfig,
+    secrets: Secrets,
+    installing: Option<&PublicKey>,
+    events: &Events,
+) -> Result<Connection, Ended> {
     events
         .status(ConnectStep::Verify, "Checking the server's identity…")
         .await;
@@ -291,8 +352,10 @@ pub(crate) async fn connect(
     let mut connection = Connection {
         handle,
         outcome,
+        host: config.host.clone(),
         peer,
         username: String::new(),
+        chain: Chain::default(),
     };
     events.status(ConnectStep::Login, "Logging in…").await;
     authenticate(&mut connection, secrets, installing, events).await?;
@@ -366,7 +429,11 @@ impl Connection {
     pub(crate) async fn accepts(&self, config: &SshConfig, key: PublicKey) -> Option<bool> {
         let host_key = self.outcome.lock().ok()?.host_key.clone()?;
         let algorithms = host_key_algorithms(&[host_key.algorithm().to_string()]);
-        let stream = connect_tcp(&config.host, config.port).await.ok()?;
+        let (stream, _) = self
+            .chain
+            .tunnel(&config.host, config.port, None)
+            .await
+            .ok()?;
         let config = Arc::new(client_config(algorithms));
         let mut handle = client::connect_stream(config, stream, SameServer(host_key))
             .await
@@ -604,7 +671,7 @@ fn is_partial(result: &AuthResult) -> bool {
 async fn note_step(result: &AuthResult, halfway: &mut bool, events: &Events) {
     if is_partial(result) {
         *halfway = true;
-        events.send(SessionEvent::LoginStepAccepted).await;
+        events.login_step_accepted().await;
     }
 }
 
@@ -703,12 +770,13 @@ async fn keyboard_interactive(
 pub(crate) async fn run(
     config: SshConfig,
     secrets: Secrets,
+    hops: Vec<Hop>,
     size: TerminalSize,
     snippets: Vec<String>,
     events: Events,
     commands: mpsc::UnboundedReceiver<Command>,
 ) -> Ended {
-    let connection = match connect(&config, secrets, None, &events).await {
+    let connection = match connect(&config, secrets, hops, None, &events).await {
         Ok(connection) => connection,
         Err(reason) => return reason,
     };

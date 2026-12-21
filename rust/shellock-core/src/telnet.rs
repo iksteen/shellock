@@ -8,10 +8,10 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
+use crate::hops::{self, BoxStream, Hop};
 use crate::session::{
-    CloseReason, Command, ConnectStep, Ended, Events, Secrets, SessionEvent, TerminalSize, ended,
+    CloseReason, Command, Ended, Events, Secrets, SessionEvent, TerminalSize, ended,
 };
-use crate::ssh::connect_tcp;
 use crate::startup::Startup;
 
 const IAC: u8 = 255;
@@ -390,21 +390,39 @@ impl AutoLogin {
 pub(crate) async fn run(
     config: TelnetConfig,
     secrets: Secrets,
+    hops: Vec<Hop>,
+    size: TerminalSize,
+    snippets: Vec<String>,
+    events: Events,
+    commands: mpsc::UnboundedReceiver<Command>,
+) -> Ended {
+    let reached = match hops::reach(hops, &config.host, config.port, &events).await {
+        Ok(reached) => reached,
+        Err(reason) => return reason,
+    };
+    let result = talk(
+        config,
+        secrets,
+        reached.stream,
+        size,
+        snippets,
+        events,
+        commands,
+    )
+    .await;
+    reached.chain.close().await;
+    result
+}
+
+async fn talk(
+    config: TelnetConfig,
+    secrets: Secrets,
+    stream: BoxStream,
     size: TerminalSize,
     snippets: Vec<String>,
     events: Events,
     mut commands: mpsc::UnboundedReceiver<Command>,
 ) -> Ended {
-    events
-        .status(
-            ConnectStep::Connect,
-            format!("Connecting to {}…", config.host),
-        )
-        .await;
-    let stream = match connect_tcp(&config.host, config.port).await {
-        Ok(stream) => stream,
-        Err(reason) => return reason,
-    };
     events.send(SessionEvent::Connected).await;
 
     let usable = |enabled: bool| config.auto_login && enabled;
@@ -418,7 +436,7 @@ pub(crate) async fn run(
             .filter(|password| usable(!password.is_empty())),
         until: Instant::now() + AUTO_LOGIN_WINDOW,
     };
-    let (mut reader, mut writer) = stream.into_split();
+    let (mut reader, mut writer) = tokio::io::split(stream);
     // Writing must not hold up reading, or both sides can block on full buffers.
     let (outgoing, mut pending) = mpsc::unbounded_channel::<Vec<u8>>();
     let queued = AtomicUsize::new(0);

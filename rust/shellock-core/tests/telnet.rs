@@ -45,7 +45,7 @@ fn start(
         password: Some(b"secret".to_vec()),
         private_key: None,
     };
-    let session = Session::connect_telnet(config, credentials, SIZE, snippets);
+    let session = Session::connect_telnet(config, credentials, vec![], SIZE, snippets);
     (Client::new(session), server)
 }
 

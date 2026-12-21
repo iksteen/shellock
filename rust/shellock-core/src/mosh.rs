@@ -1,16 +1,20 @@
 //! Mosh sessions: start `mosh-server` over SSH, then continue over UDP.
 
+use std::net::IpAddr;
+
 use mosh_client::{
     Bootstrap, PredictionMode, Session as MoshSession, SessionError, SessionExit,
     SessionReachability, SessionState, SessionTask,
 };
 use tokio::sync::{mpsc, watch};
+use tokio::time::timeout;
 
+use crate::hops::Hop;
 use crate::session::{
     CloseReason, Command, ConnectStep, Ended, Events, Secrets, SessionEvent, TerminalSize,
     close_requested, ended,
 };
-use crate::ssh::{self, Connection, SshConfig};
+use crate::ssh::{self, CONNECT_TIMEOUT, Connection, SshConfig};
 use crate::startup::Startup;
 
 const BOOTSTRAP_OUTPUT_LIMIT: usize = 4096;
@@ -70,14 +74,37 @@ impl MoshConfig {
     }
 }
 
-async fn bootstrap(connection: &Connection, config: &MoshConfig) -> Result<Bootstrap, Ended> {
+/// Mosh reaches the server directly, also when SSH went through jump hosts. So with hops its
+/// name must be found from this device too; that is checked before any hop is contacted.
+async fn resolve(host: &str, port: u16) -> Result<IpAddr, Ended> {
+    let missing = || {
+        ended(
+            CloseReason::MoshUnavailable,
+            format!("mosh reaches {host} directly, but this device cannot find it"),
+        )
+    };
+    timeout(CONNECT_TIMEOUT, tokio::net::lookup_host((host, port)))
+        .await
+        .map_err(|_| missing())?
+        .map_err(|_| missing())?
+        .next()
+        .map(|address| address.ip().to_canonical())
+        .ok_or_else(missing)
+}
+
+/// `server`: where the mosh client sends its packets.
+async fn bootstrap(
+    connection: &Connection,
+    config: &MoshConfig,
+    server: IpAddr,
+) -> Result<Bootstrap, Ended> {
     let mut text = String::new();
     for locale in LOCALES {
         let command = config.server_command(locale)?;
         let output = connection
             .exec(&command, None, BOOTSTRAP_OUTPUT_LIMIT)
             .await?;
-        if let Ok(bootstrap) = Bootstrap::parse(connection.peer, &output) {
+        if let Ok(bootstrap) = Bootstrap::parse(server, &output) {
             return Ok(bootstrap);
         }
         text = String::from_utf8_lossy(&output).into_owned();
@@ -111,6 +138,7 @@ pub(crate) async fn run(
     ssh_config: SshConfig,
     config: MoshConfig,
     secrets: Secrets,
+    hops: Vec<Hop>,
     mut size: TerminalSize,
     snippets: Vec<String>,
     events: Events,
@@ -118,13 +146,28 @@ pub(crate) async fn run(
     mut close: watch::Receiver<bool>,
 ) -> Ended {
     let mut early = Early::default();
+    let host_events = events.at_hop(hops.len());
     let connect_events = events.clone();
     let connect = async {
-        let connection = ssh::connect(&ssh_config, secrets, None, &connect_events).await?;
-        connect_events
+        let direct = if hops.is_empty() {
+            None
+        } else {
+            let host = &ssh_config.host;
+            let message = format!("Looking up {host}, which mosh reaches directly…");
+            host_events.status(ConnectStep::Connect, message).await;
+            let address = resolve(host, ssh_config.port).await?;
+            let message = format!("Mosh will use {address}");
+            host_events.status(ConnectStep::Connect, message).await;
+            Some(address)
+        };
+        let connection = ssh::connect(&ssh_config, secrets, hops, None, &connect_events).await?;
+        host_events
             .status(ConnectStep::Mosh, "Starting mosh-server…")
             .await;
-        let bootstrap = bootstrap(&connection, &config).await;
+        let bootstrap = match direct.or(connection.peer) {
+            Some(server) => bootstrap(&connection, &config, server).await,
+            None => Err(ended(CloseReason::Protocol, "no address for mosh")),
+        };
         connection.disconnect().await;
         bootstrap
     };
@@ -152,7 +195,7 @@ pub(crate) async fn run(
     };
 
     let server = bootstrap.server_addr();
-    events
+    host_events
         .status(
             ConnectStep::Mosh,
             format!("Waiting for mosh on UDP port {}…", server.port()),

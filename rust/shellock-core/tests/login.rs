@@ -184,7 +184,13 @@ fn connect(policy: Policy, credentials: Credentials) -> Client {
 
 fn connect_to(port: u16, credentials: Credentials) -> Client {
     let config = config("127.0.0.1", port);
-    let mut client = Client::new(Session::connect_ssh(config, credentials, SIZE, vec![]));
+    let mut client = Client::new(Session::connect_ssh(
+        config,
+        credentials,
+        vec![],
+        SIZE,
+        vec![],
+    ));
     client.accept_host_key();
     client
 }
@@ -237,7 +243,7 @@ fn combines_a_key_with_a_one_time_code() {
         ..login(Some("me"), None)
     };
     let mut client = connect(Policy::KeyThenCode, credentials);
-    assert_eq!(client.next(), SessionEvent::LoginStepAccepted);
+    assert_eq!(client.next(), SessionEvent::LoginStepAccepted { hop: 0 });
     answer_prompt(&mut client, "Code", true, "123456");
     client.expect_connected();
 }
@@ -304,7 +310,7 @@ fn tells_an_accepted_step_from_a_rejected_one() {
     let mut client = connect(Policy::KeyThenPassword, login(Some("me"), None));
     assert!(matches!(client.next(), SessionEvent::Prompt { .. }));
     client.session.answer_key(key.private_key);
-    assert_eq!(client.next(), SessionEvent::LoginStepAccepted);
+    assert_eq!(client.next(), SessionEvent::LoginStepAccepted { hop: 0 });
     answer_prompt(&mut client, "Password", false, "wrong");
     answer_prompt(&mut client, "Password", false, "secret");
     client.expect_connected();

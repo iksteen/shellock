@@ -12,6 +12,9 @@ enum class BackgroundPolicy { ASK, KEEP, DISCONNECT }
 
 enum class Echo { ADAPTIVE, ALWAYS, NEVER }
 
+/** Where `mosh-server` listens. [AUTOMATIC]: everywhere if the connection has routes for other networks. */
+enum class MoshListen { AUTOMATIC, SSH_ADDRESS, ALL_ADDRESSES }
+
 /**
  * A private key. [privateKey] is sealed by the vault; everything else is public.
  */
@@ -77,6 +80,11 @@ data class Connection(
     val moshServer: String? = null,
     val moshPorts: String? = null,
     val moshEcho: Echo = Echo.ADAPTIVE,
+    val moshListen: MoshListen = MoshListen.AUTOMATIC,
+    /** Hours without contact after which `mosh-server` ends. What the server has set applies if null. */
+    val moshTimeout: Int? = null,
+    /** Runs instead of the login shell. */
+    val moshCommand: String? = null,
     val telnetAutoLogin: Boolean = false,
     /** Whether programs on the server may set the clipboard. The global default applies if null. */
     val remoteCopy: Boolean? = null,

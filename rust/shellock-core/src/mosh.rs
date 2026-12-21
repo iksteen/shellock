@@ -37,6 +37,12 @@ pub struct MoshConfig {
     pub server_command: Option<String>,
     /// A UDP port or a range such as `60000:60010`. The server chooses if absent.
     pub port_range: Option<String>,
+    /// Whether the server listens on all its addresses, or only on the one that SSH uses.
+    pub all_addresses: bool,
+    /// After how many hours without contact `mosh-server` ends. Its own setting applies if absent.
+    pub timeout_hours: Option<u32>,
+    /// What to run instead of the login shell, as a line for `sh`.
+    pub command: Option<String>,
     pub local_echo: LocalEcho,
 }
 
@@ -57,7 +63,16 @@ impl MoshConfig {
                 .map(str::to_owned)
         };
         let program = given(&self.server_command).unwrap_or_else(|| "mosh-server".to_owned());
-        let mut command = format!("{program} new -s -c 256 -l LANG={locale}");
+        let mut command = String::new();
+        if let Some(hours) = self.timeout_hours {
+            // Through `env`, because not every login shell can set a variable for one command.
+            let seconds = u64::from(hours) * 3600;
+            command = format!("env MOSH_SERVER_NETWORK_TMOUT={seconds} ");
+        }
+        // `::` takes IPv4 too. Without either option it would be IPv4 only, which is also
+        // what mosh-server falls back to on a machine without IPv6.
+        let listen = if self.all_addresses { "-i ::" } else { "-s" };
+        command.push_str(&format!("{program} new {listen} -c 256 -l LANG={locale}"));
         if let Some(ports) = given(&self.port_range) {
             let valid = ports.split(':').count() <= 2
                 && ports.split(':').all(|port| port.parse::<u16>().is_ok());
@@ -69,6 +84,11 @@ impl MoshConfig {
             }
             command.push_str(" -p ");
             command.push_str(&ports);
+        }
+        if let Some(line) = given(&self.command) {
+            // The login shell reads this line first, and must leave the user's alone.
+            let quoted = line.replace('\'', r"'\''");
+            command.push_str(&format!(" -- sh -c '{quoted}'"));
         }
         Ok(command)
     }
@@ -365,5 +385,55 @@ async fn send_input(session: &MoshSession, data: Vec<u8>) {
         if session.send_input(chunk.to_vec()).await.is_err() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PLAIN: MoshConfig = MoshConfig {
+        server_command: None,
+        port_range: None,
+        all_addresses: false,
+        timeout_hours: None,
+        command: None,
+        local_echo: LocalEcho::Adaptive,
+    };
+
+    #[test]
+    fn asks_for_nothing_special_by_default() {
+        assert_eq!(
+            PLAIN.server_command("C.UTF-8").unwrap(),
+            "mosh-server new -s -c 256 -l LANG=C.UTF-8"
+        );
+        let blank = MoshConfig {
+            server_command: Some(" ".to_owned()),
+            port_range: Some(String::new()),
+            command: Some(" ".to_owned()),
+            ..PLAIN
+        };
+        assert_eq!(
+            blank.server_command("C.UTF-8").unwrap(),
+            PLAIN.server_command("C.UTF-8").unwrap()
+        );
+    }
+
+    #[test]
+    fn passes_all_options_on() {
+        let config = MoshConfig {
+            server_command: Some("~/bin/mosh-server".to_owned()),
+            port_range: Some("60000:60010".to_owned()),
+            all_addresses: true,
+            timeout_hours: Some(168),
+            command: Some("echo 'a b' && tmux new -A -s main".to_owned()),
+            ..PLAIN
+        };
+        assert_eq!(
+            config.server_command("C.UTF-8").unwrap(),
+            "env MOSH_SERVER_NETWORK_TMOUT=604800 ~/bin/mosh-server new -i :: -c 256 \
+             -l LANG=C.UTF-8 -p 60000:60010 \
+             -- sh -c 'echo '\\''a b'\\'' && tmux new -A -s main'"
+        );
     }
 }

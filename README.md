@@ -28,6 +28,9 @@ working in a real Unix shell from a touch keyboard, without being careless with 
   networks, on mobile data or with a VPN on, such as directly at home and through a jump host
   elsewhere. Shellock takes the first route that matches, shows which one and why, and lets you
   pick another for one attempt. "Test this route" tries a route before you save it.
+- **Options for `mosh-server`** per connection: its command and UDP ports, whether it listens on all
+  addresses, after how many hours without contact it ends, and what runs instead of your shell, such
+  as `tmux new -A -s main`.
 - **SSH and telnet in the background** are up to you: ask, keep alive, or disconnect. There is a
   global default and a setting per connection.
 - **Snippets** that run when a connection opens, or on demand.

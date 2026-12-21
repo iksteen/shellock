@@ -14,6 +14,9 @@ fn mosh_config() -> MoshConfig {
     MoshConfig {
         server_command: None,
         port_range: Some("60100:60199".to_owned()),
+        all_addresses: false,
+        timeout_hours: None,
+        command: None,
         local_echo: LocalEcho::Adaptive,
     }
 }
@@ -68,6 +71,61 @@ impl Drop for MoshServer {
             self.signal("KILL");
         }
     }
+}
+
+/// All addresses of this process's UDP sockets, as `/proc/net/udp` and `udp6` write them.
+fn udp_addresses(process: u32) -> Vec<String> {
+    let sockets: Vec<String> = std::fs::read_dir(format!("/proc/{process}/fd"))
+        .unwrap()
+        .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+        .filter_map(|link| {
+            let link = link.to_str()?.strip_prefix("socket:[")?;
+            Some(link.strip_suffix(']')?.to_owned())
+        })
+        .collect();
+    ["/proc/net/udp", "/proc/net/udp6"]
+        .iter()
+        .flat_map(|table| {
+            let table = std::fs::read_to_string(table).unwrap();
+            let rows = table.lines().skip(1).map(str::to_owned);
+            rows.collect::<Vec<_>>()
+        })
+        .filter_map(|row| {
+            let columns: Vec<&str> = row.split_whitespace().collect();
+            let ours = sockets.iter().any(|socket| socket == columns[9]);
+            ours.then(|| columns[1].split(':').next().unwrap().to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn listens_everywhere_with_a_time_limit_and_a_command() {
+    let (server, key) = server();
+    let config = MoshConfig {
+        all_addresses: true,
+        timeout_hours: Some(2),
+        command: Some("X='a  b'; echo \"[$X]\"; exec env PS1='READY> ' /bin/sh -i".to_owned()),
+        ..mosh_config()
+    };
+    let login = key_login(&key.private_key);
+    let snippets = vec![SHOW_SERVER.to_owned()];
+    let session = Session::connect_mosh(server.config(), config, login, vec![], SIZE, snippets);
+    let mut client = Client::new(session);
+    client.accept_host_key();
+    client.expect_connected();
+    client.wait_for("[a  b]");
+    let mosh_server = MoshServer::of(&mut client);
+    assert_eq!(udp_addresses(mosh_server.0), ["0".repeat(32)]);
+    let environment = std::fs::read(format!("/proc/{}/environ", mosh_server.0)).unwrap();
+    let environment = String::from_utf8_lossy(&environment).into_owned();
+    assert!(
+        environment
+            .split('\0')
+            .any(|variable| variable == "MOSH_SERVER_NETWORK_TMOUT=7200")
+    );
+    client.session.disconnect();
+    assert_eq!(client.expect_closed().0, CloseReason::LocalClose);
+    mosh_server.expect_exit();
 }
 
 /// Why the session ended, whether or not it was still connecting.

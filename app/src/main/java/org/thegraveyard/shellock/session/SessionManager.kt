@@ -40,6 +40,7 @@ import org.thegraveyard.shellock.data.Connection
 import org.thegraveyard.shellock.data.Echo
 import org.thegraveyard.shellock.data.HopKind
 import org.thegraveyard.shellock.data.KnownHost
+import org.thegraveyard.shellock.data.MoshListen
 import org.thegraveyard.shellock.data.Protocol
 import org.thegraveyard.shellock.data.RouteHop
 import org.thegraveyard.shellock.data.Routing
@@ -349,9 +350,16 @@ class SessionManager(
         return database.connections().get(connection.id) ?: connection
     }
 
-    private fun moshConfig(connection: Connection) = MoshConfig(
+    private suspend fun moshConfig(connection: Connection) = MoshConfig(
         connection.moshServer,
         connection.moshPorts,
+        when (connection.moshListen) {
+            MoshListen.AUTOMATIC -> database.connections().routing(connection.id).routes.isNotEmpty()
+            MoshListen.SSH_ADDRESS -> false
+            MoshListen.ALL_ADDRESSES -> true
+        },
+        connection.moshTimeout?.toUInt(),
+        connection.moshCommand,
         when (connection.moshEcho) {
             Echo.ADAPTIVE -> LocalEcho.ADAPTIVE
             Echo.ALWAYS -> LocalEcho.ALWAYS

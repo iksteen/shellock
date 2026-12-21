@@ -34,6 +34,7 @@ import org.thegraveyard.shellock.R
 import org.thegraveyard.shellock.data.BackgroundPolicy
 import org.thegraveyard.shellock.data.Connection
 import org.thegraveyard.shellock.data.Echo
+import org.thegraveyard.shellock.data.MoshListen
 import org.thegraveyard.shellock.data.Protocol
 import org.thegraveyard.shellock.data.Route
 import org.thegraveyard.shellock.data.RouteHop
@@ -51,6 +52,9 @@ val BackgroundPolicy.label
     }
 
 private val portRange = Regex("""\d{1,5}(:\d{1,5})?""")
+
+/** A year, in hours. */
+private const val MAX_MOSH_TIMEOUT = 8784
 
 private fun validPorts(text: String) = text.isBlank() ||
     portRange.matches(text.trim()) && text.trim().split(':').all { it.toInt() in 1..65535 }
@@ -70,6 +74,7 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
     var loaded by remember { mutableStateOf<Connection?>(null) }
     var form by remember { mutableStateOf(Connection()) }
     var port by remember { mutableStateOf("") }
+    var moshTimeout by remember { mutableStateOf("") }
     var password by remember { mutableStateOf<PasswordEdit>(PasswordEdit.Keep) }
     var startup by remember { mutableStateOf<List<Snippet>>(emptyList()) }
     var showErrors by remember { mutableStateOf(false) }
@@ -93,6 +98,7 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
         routing = container.database.connections().routing(id)
         form = stored
         port = stored.port.takeIf { it != stored.protocol.defaultPort }?.toString().orEmpty()
+        moshTimeout = stored.moshTimeout?.toString().orEmpty()
         // Last, because it shows the form: what is saved must be complete.
         loaded = stored
     }
@@ -101,7 +107,8 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
 
     val portNumber = if (port.isBlank()) form.protocol.defaultPort else port.toIntOrNull()?.takeIf { it in 1..65535 }
     val moshPortsValid = validPorts(form.moshPorts.orEmpty())
-    val valid = form.host.isNotBlank() && portNumber != null && (moshPortsValid || form.protocol != Protocol.MOSH)
+    val moshTimeoutValid = moshTimeout.isBlank() || moshTimeout.trim().toIntOrNull() in 1..MAX_MOSH_TIMEOUT
+    val valid = form.host.isNotBlank() && portNumber != null && (moshPortsValid && moshTimeoutValid || form.protocol != Protocol.MOSH)
 
     fun save(connect: Boolean = false) {
         showErrors = true
@@ -122,6 +129,8 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
                 moshServer = form.moshServer?.trim()?.ifEmpty { null },
                 // Only wrong when it cannot be seen either.
                 moshPorts = form.moshPorts?.trim()?.ifEmpty { null }?.takeIf { moshPortsValid },
+                moshTimeout = moshTimeout.trim().toIntOrNull()?.takeIf { moshTimeoutValid },
+                moshCommand = form.moshCommand?.trim()?.ifEmpty { null },
             )
             val saved = container.database.connections().save(connection, startup.map(Snippet::id), routing)
             if (connect) {
@@ -317,6 +326,29 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
                 form.moshPorts.orEmpty(), { form = form.copy(moshPorts = it) }, "UDP ports",
                 placeholder = "60000:61000", supporting = "One port, or a range such as 60000:60010",
                 error = !moshPortsValid,
+            )
+            Choice(
+                "Server listens on", MoshListen.entries, form.moshListen, { form = form.copy(moshListen = it) },
+                supporting = when (form.moshListen) {
+                    MoshListen.AUTOMATIC -> "All addresses if this connection has routes for other networks, otherwise only the one that SSH uses"
+                    MoshListen.SSH_ADDRESS -> "The session stops when that address cannot be reached from another network"
+                    MoshListen.ALL_ADDRESSES -> "So that the session can also be reached at the server's other addresses, such as its VPN address"
+                },
+            ) {
+                when (it) {
+                    MoshListen.AUTOMATIC -> "Automatic"
+                    MoshListen.SSH_ADDRESS -> "The address that SSH uses"
+                    MoshListen.ALL_ADDRESSES -> "All addresses"
+                }
+            }
+            CodeField(
+                moshTimeout, { moshTimeout = it }, "End after hours without contact",
+                placeholder = "Never", error = !moshTimeoutValid, keyboard = KeyboardType.Number,
+                supporting = if (moshTimeoutValid) "Time that Shellock is in the background counts too" else "From 1 to $MAX_MOSH_TIMEOUT hours",
+            )
+            CodeField(
+                form.moshCommand.orEmpty(), { form = form.copy(moshCommand = it) }, "Command instead of your shell",
+                placeholder = "tmux new -A -s main", supporting = "The session ends when it does",
             )
             Choice(
                 "Show typed text immediately", Echo.entries, form.moshEcho, { form = form.copy(moshEcho = it) },

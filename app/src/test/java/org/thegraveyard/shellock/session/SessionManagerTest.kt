@@ -47,6 +47,7 @@ import org.thegraveyard.shellock.core.SessionEvent
 import org.thegraveyard.shellock.core.SshConfig
 import org.thegraveyard.shellock.core.TerminalSize
 import org.thegraveyard.shellock.data.Connection
+import org.thegraveyard.shellock.data.MoshListen
 import org.thegraveyard.shellock.data.Protocol
 import org.thegraveyard.shellock.data.Route
 import org.thegraveyard.shellock.data.RouteHop
@@ -71,6 +72,7 @@ private class FakeSession(private val directory: File) : Session(NoHandle) {
     var active = false
     var suspended = false
     var config: SshConfig? = null
+    var mosh: MoshConfig? = null
     var hops: List<Hop> = emptyList()
 
     fun emit(event: SessionEvent) {
@@ -161,7 +163,7 @@ class SessionManagerTest {
             hops: List<Hop>,
             size: TerminalSize,
             snippets: List<String>,
-        ): Session = start().also { it.config = ssh; it.hops = hops }
+        ): Session = start().also { it.config = ssh; it.mosh = config; it.hops = hops }
 
         override fun restoreMosh(snapshot: ByteArray, config: MoshConfig, size: TerminalSize): Session =
             start().also { if (invalid) it.emit(SessionEvent.Closed(CloseReason.PROTOCOL, "invalid snapshot")) }
@@ -525,6 +527,27 @@ class SessionManagerTest {
     private fun routed(routing: Routing): Connection {
         val connection = Connection(protocol = Protocol.SSH, host = "server.example.org", port = 22)
         return connection.copy(id = run { database.connections().save(connection, emptyList(), routing) })
+    }
+
+    @Test
+    fun moshListensEverywhereIfThereAreOtherRoutes() {
+        val manager = manager()
+        manager.onForeground()
+        run { vault.unlock() }
+        val plain = Connection(protocol = Protocol.MOSH, host = "example.org", port = 22, moshTimeout = 48, moshCommand = "tmux new -A -s main")
+        val routes = Routing(emptyList(), listOf(RouteWithHops(Route(connectionId = 0, position = 0, host = "server.tail", port = 22, vpn = true), emptyList())))
+
+        fun listens(connection: Connection, routing: Routing): Boolean {
+            val id = run { database.connections().save(connection, emptyList(), routing) }
+            manager.start(run { database.connections().get(id) }!!)
+            assertEquals(48u, latest.mosh!!.timeoutHours)
+            assertEquals("tmux new -A -s main", latest.mosh!!.command)
+            return latest.mosh!!.allAddresses
+        }
+        assertEquals(false, listens(plain, Routing()))
+        assertEquals(true, listens(plain, routes))
+        assertEquals(true, listens(plain.copy(moshListen = MoshListen.ALL_ADDRESSES), Routing()))
+        assertEquals(false, listens(plain.copy(moshListen = MoshListen.SSH_ADDRESS), routes))
     }
 
     @Test

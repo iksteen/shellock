@@ -230,7 +230,7 @@ abstract class VaultDao {
         SshKey::class, Identity::class, Connection::class, Snippet::class,
         StartupSnippet::class, KnownHost::class, VaultKey::class, Route::class, RouteHop::class,
     ],
-    version = 4,
+    version = 5,
 )
 abstract class ShellockDatabase : RoomDatabase() {
     abstract fun connections(): ConnectionDao
@@ -278,4 +278,12 @@ private val RoutesAndHops = object : Migration(3, 4) {
     }
 }
 
-val Migrations = arrayOf(BarePublicKeys, RemoteCopy, RoutesAndHops)
+private val MoshOptions = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE connection ADD COLUMN moshListen TEXT NOT NULL DEFAULT 'AUTOMATIC'")
+        db.execSQL("ALTER TABLE connection ADD COLUMN moshTimeout INTEGER")
+        db.execSQL("ALTER TABLE connection ADD COLUMN moshCommand TEXT")
+    }
+}
+
+val Migrations = arrayOf(BarePublicKeys, RemoteCopy, RoutesAndHops, MoshOptions)

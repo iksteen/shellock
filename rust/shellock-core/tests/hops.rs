@@ -149,6 +149,9 @@ fn mosh_config() -> MoshConfig {
     MoshConfig {
         server_command: None,
         port_range: Some("60200:60299".to_owned()),
+        all_addresses: false,
+        timeout_hours: None,
+        command: None,
         local_echo: LocalEcho::Adaptive,
     }
 }

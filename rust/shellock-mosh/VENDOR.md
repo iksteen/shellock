@@ -6,6 +6,10 @@
 - `Session::suspend`, `resume`, `rebind` and `restore`, with `session/snapshot.rs`. Screen, history and
   synchronization state derive serde traits for this.
 - Rebinds by itself after 10 s without contact, and treats `ConnectionAborted` as recoverable.
+- `Session::move_to` continues at another address of the server, and falls back to the old one.
+- Accepts packets from any address, as stock mosh does, because a server that listens on all addresses
+  may answer from another one. Authentication and replay protection are unchanged.
+- `SessionExit::CloseTimedOut` tells a close without an answer apart from a confirmed one.
 - Terminal sequences that the screen does not model no longer end the session; they are ignored
   (upstream rejects, among others, invalid OSC 52 and long combining sequences).
 - Passes requests to set the clipboard (OSC 52) on, once each, unless mosh-server cut them off.

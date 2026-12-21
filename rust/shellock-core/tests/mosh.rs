@@ -128,6 +128,41 @@ fn listens_everywhere_with_a_time_limit_and_a_command() {
     mosh_server.expect_exit();
 }
 
+#[test]
+fn follows_the_server_to_another_address() {
+    let (server, key) = server();
+    // On the first server only one address works, on the second all do.
+    for all_addresses in [false, true] {
+        let config = MoshConfig {
+            all_addresses,
+            ..mosh_config()
+        };
+        let mut client = Client::new(Session::connect_mosh(
+            server.config(),
+            config.clone(),
+            key_login(&key.private_key),
+            vec![],
+            SIZE,
+            vec![PLAIN_SHELL.to_owned(), SHOW_SERVER.to_owned()],
+        ));
+        client.accept_host_key();
+        client.expect_connected();
+        let mosh_server = MoshServer::of(&mut client);
+        client.session.follow("127.0.0.2".to_owned());
+        client.type_line("echo FOLL''OWED");
+        client.wait_for("FOLLOWED");
+
+        // The same for a saved session, also if it is only restored to be closed.
+        let snapshot = client.session.suspend().unwrap();
+        std::mem::forget(client);
+        let host = Some("127.0.0.3".to_owned());
+        let session = Session::restore_mosh(snapshot, config, host, SIZE);
+        session.disconnect();
+        assert_eq!(closed(&mut Client::new(session)), CloseReason::LocalClose);
+        mosh_server.expect_exit();
+    }
+}
+
 /// Why the session ended, whether or not it was still connecting.
 fn closed(client: &mut Client) -> CloseReason {
     loop {
@@ -174,7 +209,7 @@ fn pauses_resumes_and_survives_the_loss_of_the_process() {
         columns: 100,
         rows: 30,
     };
-    let mut client = Client::new(Session::restore_mosh(snapshot, mosh_config(), size));
+    let mut client = Client::new(Session::restore_mosh(snapshot, mosh_config(), None, size));
     client.expect_connected();
     client.wait_for("<kept>");
     client.type_line("echo \"[$X]\" $(stty size)");
@@ -196,7 +231,7 @@ fn a_pause_while_starting_gives_a_snapshot_once_connected() {
     // The app asks again on that event, also when it is still in the background.
     let snapshot = client.session.suspend().expect("a snapshot");
     std::mem::forget(client);
-    let mut client = Client::new(Session::restore_mosh(snapshot, mosh_config(), SIZE));
+    let mut client = Client::new(Session::restore_mosh(snapshot, mosh_config(), None, SIZE));
     client.expect_connected();
     client.type_line("exec env PS1='READY> ' /bin/sh -i");
     client.type_line("echo AL''IVE");
@@ -244,7 +279,7 @@ fn closing_a_restored_session_ends_the_remote_server() {
     std::mem::forget(client);
 
     // At once, as the app does: without waiting until it is connected.
-    let session = Session::restore_mosh(snapshot, mosh_config(), SIZE);
+    let session = Session::restore_mosh(snapshot, mosh_config(), None, SIZE);
     session.disconnect();
     assert_eq!(closed(&mut Client::new(session)), CloseReason::LocalClose);
     mosh_server.expect_exit();

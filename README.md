@@ -102,6 +102,11 @@ working in a real Unix shell from a touch keyboard, without being careless with 
 - Closing a mosh session also ends `mosh-server`, for which a session that Android ended may have to
   be unlocked first. If the server cannot be reached, `mosh-server` keeps running there, and
   Shellock says so.
+- **A mosh session follows its routes.** On another network it continues at the host of the route for
+  that network, for example from an address on your LAN to the server's Tailscale name. If nothing
+  answers there, it goes back to the old address. All routes must lead to the same machine, with
+  the same mosh ports, and `mosh-server` must listen on all addresses. It does so by default if the
+  connection had such a route when the session started.
 - When the network changes, mosh sessions continue. SSH and telnet sessions usually end with the old
   network, and reconnecting picks the route for the new one.
 - If Android kills Shellock while it is on screen, its mosh sessions are lost. Saving their state

@@ -1,3 +1,4 @@
+#[cfg(test)]
 use std::net::SocketAddr;
 
 use zeroize::Zeroize;
@@ -40,6 +41,7 @@ pub(crate) enum PacketError {
     Replay,
     TooOld,
     SequenceExhausted,
+    #[cfg(test)]
     UnexpectedSource,
 }
 
@@ -173,6 +175,7 @@ impl PacketReceiver {
         Ok(packet)
     }
 
+    #[cfg(test)]
     pub(crate) fn open_from<'a>(
         &mut self,
         expected_source: impl Into<SocketAddr>,

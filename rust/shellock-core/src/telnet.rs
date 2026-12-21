@@ -494,7 +494,7 @@ async fn talk(
                     Command::Suspend(reply) => {
                         let _ = reply.send(None);
                     }
-                    Command::NetworkChanged | Command::Resume => {}
+                    Command::NetworkChanged | Command::Follow(_) | Command::Resume => {}
                 },
                 snippet = startup.next(), if shell.is_ready(&line) => {
                     shell.reached = true;

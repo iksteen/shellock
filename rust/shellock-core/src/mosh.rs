@@ -1,6 +1,9 @@
 //! Mosh sessions: start `mosh-server` over SSH, then continue over UDP.
 
+use std::future::Future;
 use std::net::IpAddr;
+use std::pin::Pin;
+use std::time::Duration;
 
 use mosh_client::{
     Bootstrap, PredictionMode, Session as MoshSession, SessionError, SessionExit,
@@ -151,6 +154,8 @@ async fn bootstrap(
 struct Early {
     input: Vec<u8>,
     suspended: bool,
+    /// The host to follow the server to.
+    host: Option<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -209,6 +214,7 @@ pub(crate) async fn run(
                     let _ = reply.send(None);
                 }
                 Command::Resume => early.suspended = false,
+                Command::Follow(host) => early.host = Some(host),
                 Command::NetworkChanged => {}
             },
         }
@@ -249,6 +255,7 @@ pub(crate) async fn run(
 pub(crate) async fn restore(
     snapshot: Vec<u8>,
     config: MoshConfig,
+    host: Option<String>,
     size: TerminalSize,
     events: Events,
     commands: mpsc::UnboundedReceiver<Command>,
@@ -261,7 +268,10 @@ pub(crate) async fn restore(
             drive(
                 session,
                 task,
-                Early::default(),
+                Early {
+                    host,
+                    ..Early::default()
+                },
                 Vec::new(),
                 events,
                 commands,
@@ -279,6 +289,32 @@ fn unconfirmed() -> Ended {
         CloseReason::LocalCloseUnconfirmed,
         "mosh-server did not confirm the end of the session and may still be running",
     )
+}
+
+type Lookup = Pin<Box<dyn Future<Output = Vec<IpAddr>> + Send>>;
+
+/// How long the end of a session waits for a lookup.
+const LAST_LOOKUP: Duration = Duration::from_secs(2);
+
+/// The addresses of `host`, or none. Tries a few times: right after a change of network, names
+/// often cannot be looked up yet.
+fn find(host: String) -> Lookup {
+    Box::pin(async move {
+        for attempt in 0..4 {
+            tokio::time::sleep(Duration::from_secs(attempt)).await;
+            let answer = timeout(CONNECT_TIMEOUT, tokio::net::lookup_host((&*host, 0))).await;
+            if let Ok(Ok(addresses)) = answer {
+                let mut found = Vec::new();
+                for address in addresses.map(|address| address.ip().to_canonical()) {
+                    if !found.contains(&address) {
+                        found.push(address);
+                    }
+                }
+                return found;
+            }
+        }
+        Vec::new()
+    })
 }
 
 const TIMED_OUT: &str = "timed out";
@@ -308,7 +344,9 @@ async fn drive(
     let Early {
         input: early_input,
         suspended: mut suspend_when_connected,
+        host,
     } = early;
+    let mut lookup = host.map(find);
     let task = tokio::spawn(task.run());
     send_input(&session, early_input).await;
 
@@ -342,9 +380,22 @@ async fn drive(
                 }
             }
             snippet = startup.next(), if connected => send_input(&session, snippet).await,
+            addresses = async { lookup.as_mut().expect("checked").await }, if lookup.is_some() => {
+                lookup = None;
+                let _ = session.move_to(addresses).await;
+                if closing {
+                    session.close();
+                }
+            }
             () = close_requested(&mut close), if !closing => {
                 closing = true;
-                session.close();
+                // The server must hear of it, so first find out where it is.
+                match lookup.take() {
+                    Some(running) => lookup = Some(Box::pin(async move {
+                        timeout(LAST_LOOKUP, running).await.unwrap_or_default()
+                    })),
+                    None => session.close(),
+                }
             }
             Some(command) = commands.recv() => match command {
                 Command::Write(data) => send_input(&session, data).await,
@@ -354,6 +405,8 @@ async fn drive(
                 Command::NetworkChanged => {
                     let _ = session.rebind().await;
                 }
+                Command::Follow(host) if !closing => lookup = Some(find(host)),
+                Command::Follow(_) => {}
                 Command::Resume => {
                     suspend_when_connected = false;
                     let _ = session.resume().await;

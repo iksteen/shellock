@@ -2,6 +2,8 @@ package org.thegraveyard.shellock.session
 
 import android.app.KeyguardManager
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Looper
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -33,6 +35,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetwork
+import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.thegraveyard.shellock.ActivityGateway
 import org.thegraveyard.shellock.core.CloseReason
 import org.thegraveyard.shellock.core.Credentials
@@ -69,6 +73,7 @@ private class FakeSession(private val directory: File) : Session(NoHandle) {
     val disconnects = AtomicInteger()
     val hostKeyAnswers = mutableListOf<Boolean>()
     val typed = mutableListOf<String>()
+    val followed = mutableListOf<String>()
     var active = false
     var suspended = false
     var config: SshConfig? = null
@@ -101,6 +106,13 @@ private class FakeSession(private val directory: File) : Session(NoHandle) {
         assertTrue("resumed before the snapshot was gone", directory.listFiles().orEmpty().isEmpty())
         suspended = false
     }
+
+    override fun follow(host: String) {
+        use()
+        followed += host
+    }
+
+    override fun networkChanged() = use()
 
     override fun write(data: ByteArray) {
         use()
@@ -165,8 +177,8 @@ class SessionManagerTest {
             snippets: List<String>,
         ): Session = start().also { it.config = ssh; it.mosh = config; it.hops = hops }
 
-        override fun restoreMosh(snapshot: ByteArray, config: MoshConfig, size: TerminalSize): Session =
-            start().also { if (invalid) it.emit(SessionEvent.Closed(CloseReason.PROTOCOL, "invalid snapshot")) }
+        override fun restoreMosh(snapshot: ByteArray, config: MoshConfig, host: String?, size: TerminalSize): Session =
+            start().also { if (host != null) it.followed += host; if (invalid) it.emit(SessionEvent.Closed(CloseReason.PROTOCOL, "invalid snapshot")) }
 
         override fun testRoute(config: SshConfig, credentials: Credentials, hops: List<Hop>, logIn: Boolean): Session =
             start().also { it.config = config; it.hops = hops }
@@ -548,6 +560,65 @@ class SessionManagerTest {
         assertEquals(true, listens(plain, routes))
         assertEquals(true, listens(plain.copy(moshListen = MoshListen.ALL_ADDRESSES), Routing()))
         assertEquals(false, listens(plain.copy(moshListen = MoshListen.SSH_ADDRESS), routes))
+    }
+
+    private fun moveTo(transport: Int) {
+        val capabilities = ShadowNetworkCapabilities.newInstance()
+        shadowOf(capabilities).addTransportType(transport)
+        val callbacks = shadowOf(context.getSystemService(ConnectivityManager::class.java)).networkCallbacks
+        callbacks.forEach { it.onCapabilitiesChanged(ShadowNetwork.newInstance(transport), capabilities) }
+        // Not for what waits a moment, unless the clock moves.
+        repeat(3) {
+            settleFully()
+            shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
+        }
+    }
+
+    @Test
+    fun moshFollowsTheRouteOfTheNetwork() {
+        run { vault.unlock() }
+        val vpn = RouteWithHops(Route(host = "server.tail", vpn = true), emptyList())
+        val connection = Connection(protocol = Protocol.MOSH, host = "192.168.1.10", port = 22).let {
+            it.copy(id = run { database.connections().save(it, emptyList(), Routing(emptyList(), listOf(vpn))) })
+        }
+        val first = manager()
+        first.onForeground()
+        val session = first.start(connection).connected()
+        val core = latest
+        moveTo(NetworkCapabilities.TRANSPORT_VPN)
+        assertEquals(listOf("server.tail"), core.followed)
+        moveTo(NetworkCapabilities.TRANSPORT_CELLULAR)
+        assertEquals(listOf("server.tail", "192.168.1.10"), core.followed)
+
+        // While paused it waits for the return, and a return to the same network is no reason.
+        first.onBackground()
+        settle("pausing") { session.state == SessionState.Paused && files().size == 1 }
+        moveTo(NetworkCapabilities.TRANSPORT_VPN)
+        assertEquals(2, core.followed.size)
+        first.onForeground()
+        settle("following") { core.followed.size == 3 }
+        first.onBackground()
+        settle("pausing") { session.state == SessionState.Paused && files().size == 1 }
+        first.onForeground()
+        settle("resuming") { session.state == SessionState.Connected }
+        settleFully()
+        assertEquals(3, core.followed.size)
+
+        // A saved session too, but not when its connection was changed to lead elsewhere.
+        first.onBackground()
+        settle { files().size == 1 }
+        for ((host, expected) in listOf("192.168.1.99" to emptyList(), "192.168.1.10" to listOf("192.168.1.10"))) {
+            run { database.connections().save(connection.copy(host = host), emptyList(), Routing(emptyList(), listOf(vpn))) }
+            val manager = manager()
+            manager.onForeground()
+            val saved = manager.sessions.value.single()
+            manager.reattach(saved)
+            settle("reattaching") { saved.core != null }
+            assertEquals(expected, latest.followed)
+            saved.connected()
+            manager.onBackground()
+            settle("saving") { files().size == 1 }
+        }
     }
 
     @Test

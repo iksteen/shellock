@@ -135,7 +135,7 @@ abstract class ConnectionAttempt(
     /** The route of the latest attempt. Null before it is known. */
     var plan by mutableStateOf<Plan?>(null)
 
-    /** The network that [plan] was chosen for. */
+    /** The network that [plan] was chosen for, or that a mosh session last followed. */
     var network by mutableStateOf(NetworkState())
 
     /** The connection's routes besides its own host, to choose from. */

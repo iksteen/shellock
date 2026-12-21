@@ -167,6 +167,7 @@ pub(crate) enum Command {
     Write(Vec<u8>),
     Resize(TerminalSize),
     NetworkChanged,
+    Follow(String),
     Suspend(oneshot::Sender<Option<Vec<u8>>>),
     Resume,
 }
@@ -469,11 +470,16 @@ impl Session {
     /// Reattaches to a running `mosh-server` from a snapshot made by `suspend`.
     ///
     /// The caller must have durably deleted the stored snapshot first: using one
-    /// twice would reuse encryption nonces.
+    /// twice would reuse encryption nonces. `host`: see `follow`.
     #[uniffi::constructor]
-    pub fn restore_mosh(snapshot: Vec<u8>, mosh: MoshConfig, size: TerminalSize) -> Arc<Self> {
+    pub fn restore_mosh(
+        snapshot: Vec<u8>,
+        mosh: MoshConfig,
+        host: Option<String>,
+        size: TerminalSize,
+    ) -> Arc<Self> {
         Self::start(move |events, commands, close| {
-            mosh::restore(snapshot, mosh, size, events, commands, close)
+            mosh::restore(snapshot, mosh, host, size, events, commands, close)
         })
     }
 
@@ -534,5 +540,11 @@ impl Session {
     /// Tells the session that the device moved to another network.
     pub fn network_changed(&self) {
         let _ = self.commands.send(Command::NetworkChanged);
+    }
+
+    /// Mosh only: the server is known as `host` on the current network. Continues there
+    /// if it answers, and otherwise where it was.
+    pub fn follow(&self, host: String) {
+        let _ = self.commands.send(Command::Follow(host));
     }
 }

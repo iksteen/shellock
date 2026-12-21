@@ -986,3 +986,105 @@ async fn send_server_instruction(
         .await
         .unwrap();
 }
+
+/// A client whose server has the same port on two loopback addresses. The client believes
+/// that it is at the first.
+async fn client_of_two_addresses() -> (UdpSocket, UdpSocket, Session, SessionTask) {
+    let first = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = first.local_addr().unwrap().port();
+    let second = UdpSocket::bind((SECOND_ADDRESS, port)).await.unwrap();
+    let text = format!("MOSH CONNECT {port} 4NeCCgvZFe2RnPgrcU1PQw");
+    let bootstrap = Bootstrap::parse(Ipv4Addr::LOCALHOST, text.as_bytes()).unwrap();
+    let (session, task) = Session::connect(bootstrap, 80, 24).await.unwrap();
+    (first, second, session, task)
+}
+
+const SECOND_ADDRESS: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
+
+/// The first screen, which confirms the address that the client uses. Each needs its own state.
+fn greeting(state: u64) -> TransportInstruction {
+    TransportInstruction {
+        protocol_version: PROTOCOL_VERSION,
+        base_state: 0,
+        new_state: state,
+        acknowledged_state: 1,
+        discard_before_state: 0,
+        state_difference: Vec::new(),
+        chaff: Vec::new(),
+    }
+}
+
+/// Waits up to `seconds` for a packet, and returns who sent it.
+async fn hears(server: &UdpSocket, seconds: u64) -> Option<SocketAddr> {
+    let mut inbound = [0_u8; MAX_DATAGRAM_BYTES];
+    tokio::time::timeout(Duration::from_secs(seconds), server.recv_from(&mut inbound))
+        .await
+        .ok()
+        .map(|received| received.unwrap().1)
+}
+
+fn drain(server: &UdpSocket) {
+    let mut inbound = [0_u8; MAX_DATAGRAM_BYTES];
+    while server.try_recv_from(&mut inbound).is_ok() {}
+}
+
+#[test]
+fn moves_to_another_address_and_back_if_nothing_answers_there() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (first, second, mut session, task) = client_of_two_addresses().await;
+        let task = tokio::spawn(task.run());
+        let codec = PacketCodec::new(&SessionKey::new(STOCK_1_4_0_KEY_BYTES));
+        let client = hears(&first, 2).await.unwrap();
+        send_server_instruction(&first, &codec, client, &greeting(1)).await;
+        assert_eq!(session.state_changed().await, SessionState::Active);
+
+        // Already there.
+        session
+            .move_to(vec![SECOND_ADDRESS.into(), Ipv4Addr::LOCALHOST.into()])
+            .await
+            .unwrap();
+        session.send_input(b"x".to_vec()).await.unwrap();
+        assert!(hears(&first, 2).await.is_some());
+        assert!(hears(&second, 0).await.is_none());
+
+        session.move_to(vec![SECOND_ADDRESS.into()]).await.unwrap();
+        assert!(hears(&second, 2).await.is_some());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drain(&first);
+        // It has not answered, so after a while the old address gets another chance.
+        assert!(hears(&first, 1).await.is_none());
+        assert!(hears(&first, 4).await.is_some());
+
+        session.cancel();
+        assert_eq!(task.await.unwrap().unwrap(), SessionExit::Cancelled);
+    });
+}
+
+#[test]
+fn a_close_looks_for_the_server_at_both_addresses() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (first, second, mut session, task) = client_of_two_addresses().await;
+        let task = tokio::spawn(task.run());
+        let codec = PacketCodec::new(&SessionKey::new(STOCK_1_4_0_KEY_BYTES));
+        let client = hears(&first, 2).await.unwrap();
+        send_server_instruction(&first, &codec, client, &greeting(1)).await;
+        assert_eq!(session.state_changed().await, SessionState::Active);
+
+        session.move_to(vec![SECOND_ADDRESS.into()]).await.unwrap();
+        assert!(hears(&second, 2).await.is_some());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drain(&first);
+        session.close();
+        assert!(hears(&second, 2).await.is_some());
+        assert!(hears(&first, 3).await.is_some());
+        assert_eq!(task.await.unwrap().unwrap(), SessionExit::CloseTimedOut);
+    });
+}

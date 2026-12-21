@@ -15,9 +15,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
@@ -52,6 +54,9 @@ import org.thegraveyard.shellock.vault.Sealer
 import org.thegraveyard.shellock.vault.Secret
 import org.thegraveyard.shellock.vault.Vault
 import org.thegraveyard.shellock.vault.VaultException
+
+/** In milliseconds. */
+private const val NETWORK_SETTLES = 500L
 
 /** All open sessions. Main thread only. */
 class SessionManager(
@@ -101,6 +106,39 @@ class SessionManager(
         scope.launch {
             sessions.value.filter { it.isMosh && it.state == SessionState.Connected }.forEach { it.core?.networkChanged() }
         }
+    }
+
+    init {
+        scope.launch {
+            network.state.collectLatest {
+                delay(NETWORK_SETTLES) // The name of a Wi-Fi network comes a little later than the network.
+                sessions.value.filter { it.isMosh && it.state == SessionState.Connected }.forEach { follow(it) }
+            }
+        }
+    }
+
+    /** Continues a mosh session at the host that its connection has on the current network. */
+    private suspend fun follow(session: TerminalSession) {
+        if (session.network == network.state.value) return
+        val core = session.core ?: return
+        val host = hostNow(session) ?: return
+        if (session.core === core) core.follow(host)
+    }
+
+    /**
+     * The host of the route for the current network. Null if the connection has no other routes, or
+     * was changed and no longer leads to where the session is.
+     */
+    private suspend fun hostNow(session: TerminalSession): String? {
+        val state = network.state.value
+        session.network = state
+        val connection = database.connections().get(session.connection.id) ?: return null
+        val routing = database.connections().routing(connection.id)
+        if (routing.routes.isEmpty()) return null
+        val hosts = routing.routes.map { it.route.host } + connection.host
+        val current = hostName(session.plan?.host ?: session.connection.host)
+        if (hosts.none { hostName(it) == current }) return null
+        return (routing.choose(state)?.route?.host ?: connection.host).trim()
     }
 
     /** Null if its connection is gone: that holds the mosh options. */
@@ -567,7 +605,7 @@ class SessionManager(
             if (snapshot == null) {
                 mayStillRun(session)
             } else {
-                session.attach(connector.restoreMosh(snapshot, moshConfig(session.connection), session.size))
+                session.attach(connector.restoreMosh(snapshot, moshConfig(session.connection), hostNow(session), session.size))
                 snapshot.fill(0)
             }
             true
@@ -642,6 +680,7 @@ class SessionManager(
             return
         }
         core.resume()
+        follow(session)
         if (session.state == SessionState.Paused) session.state = SessionState.Connected
     }
 
@@ -674,7 +713,7 @@ class SessionManager(
                         return@withLock
                     }
                     session.state = SessionState.Connecting("Resuming…")
-                    session.attach(connector.restoreMosh(snapshot, moshConfig(session.connection), session.size))
+                    session.attach(connector.restoreMosh(snapshot, moshConfig(session.connection), hostNow(session), session.size))
                     snapshot.fill(0)
                     pauseIfLate()
                 } catch (_: VaultException.Cancelled) {

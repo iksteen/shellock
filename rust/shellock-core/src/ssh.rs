@@ -871,7 +871,7 @@ async fn shell(
                         let _ = reply.send(None);
                         Ok(())
                     }
-                    Command::NetworkChanged | Command::Resume => Ok(()),
+                    Command::NetworkChanged | Command::Follow(_) | Command::Resume => Ok(()),
                 },
                 Some(()) = outputs.recv() => {
                     startup.note_output();

@@ -38,6 +38,8 @@ pub(crate) const HEARTBEAT_INTERVAL_MS: u64 = 3_000;
 pub(crate) const NO_RECENT_CONTACT_MS: u64 = 6_500;
 /// Without contact for this long, try again from another local port, as stock Mosh does.
 pub(crate) const REBIND_INTERVAL_MS: u64 = 10_000;
+/// How long to wait for an answer from each address that the server may have moved to.
+pub(crate) const MOVE_INTERVAL_MS: u64 = 3_000;
 pub(crate) const NO_RECENT_REPLY_MS: u64 = 10_000;
 pub(crate) const INITIAL_ATTACHMENT_TIMEOUT_MS: u64 = 15_000;
 pub(crate) const GRACEFUL_CLOSE_ACK_TIMEOUT_MS: u64 = 4_000;

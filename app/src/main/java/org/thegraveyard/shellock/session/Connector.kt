@@ -16,9 +16,12 @@ open class Connector {
     open fun mosh(ssh: SshConfig, config: MoshConfig, credentials: Credentials, hops: List<Hop>, size: TerminalSize, snippets: List<String>) =
         Session.connectMosh(ssh, config, credentials, hops, size, snippets)
 
-    /** [snapshot] must be gone from the disk by now: see [SnapshotStore]. */
-    open fun restoreMosh(snapshot: ByteArray, config: MoshConfig, size: TerminalSize) =
-        Session.restoreMosh(snapshot, config, size)
+    /**
+     * [snapshot] must be gone from the disk by now: see [SnapshotStore]. [host]: where the server is
+     * on this network, if that may have changed.
+     */
+    open fun restoreMosh(snapshot: ByteArray, config: MoshConfig, host: String?, size: TerminalSize) =
+        Session.restoreMosh(snapshot, config, host, size)
 
     open fun telnet(config: TelnetConfig, credentials: Credentials, hops: List<Hop>, size: TerminalSize, snippets: List<String>) =
         Session.connectTelnet(config, credentials, hops, size, snippets)

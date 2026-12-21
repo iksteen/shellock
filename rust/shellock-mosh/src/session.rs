@@ -8,6 +8,7 @@ pub use self::reachability::{SessionInterruption, SessionReachability, SessionRe
 
 use std::fmt;
 use std::io::ErrorKind;
+use std::net::IpAddr;
 use std::sync::Mutex;
 
 use tokio::sync::{mpsc, oneshot, watch};
@@ -238,6 +239,17 @@ impl Session {
     /// Returns [`SessionCommandError::Closed`] after cancellation or task shutdown.
     pub async fn rebind(&self) -> Result<(), SessionCommandError> {
         self.send_command(SessionCommand::Rebind).await
+    }
+
+    /// Continues at other addresses of the same server, on the same port, after the
+    /// network changed. They are tried in turn, and then the current one again, until
+    /// one answers. Does nothing if the current address is one of them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionCommandError::Closed`] after cancellation or task shutdown.
+    pub async fn move_to(&self, addresses: Vec<IpAddr>) -> Result<(), SessionCommandError> {
+        self.send_command(SessionCommand::MoveTo(addresses)).await
     }
 
     /// Queues ordered terminal input. Empty input is accepted as a no-op.

@@ -330,7 +330,7 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
             Choice(
                 "Server listens on", MoshListen.entries, form.moshListen, { form = form.copy(moshListen = it) },
                 supporting = when (form.moshListen) {
-                    MoshListen.AUTOMATIC -> "All addresses if this connection has routes for other networks, otherwise only the one that SSH uses"
+                    MoshListen.AUTOMATIC -> "All addresses if this connection has routes for other networks, so that a session can follow them. Otherwise only the one that SSH uses."
                     MoshListen.SSH_ADDRESS -> "The session stops when that address cannot be reached from another network"
                     MoshListen.ALL_ADDRESSES -> "So that the session can also be reached at the server's other addresses, such as its VPN address"
                 },

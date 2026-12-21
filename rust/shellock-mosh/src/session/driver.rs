@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::io::ErrorKind;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,7 +23,7 @@ use crate::instruction::{
 };
 use crate::limits::{
     GRACEFUL_CLOSE_ACK_TIMEOUT_MS, INITIAL_RETRANSMISSION_TIMEOUT_MS, MAX_DATAGRAM_BYTES,
-    MAX_FRAGMENT_BODY_BYTES, PENDING_OUTPUT_CHUNKS, REBIND_INTERVAL_MS,
+    MAX_FRAGMENT_BODY_BYTES, MOVE_INTERVAL_MS, PENDING_OUTPUT_CHUNKS, REBIND_INTERVAL_MS,
     SESSION_COMMAND_QUEUE_CAPACITY,
 };
 use crate::packet::{
@@ -53,6 +53,7 @@ pub(crate) enum SessionCommand {
     Suspend(oneshot::Sender<Option<Zeroizing<Vec<u8>>>>),
     Resume,
     Rebind,
+    MoveTo(Vec<IpAddr>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -165,7 +166,14 @@ pub(crate) struct SessionDriver {
     /// Absent while the Session is suspended.
     socket: Option<UdpSocket>,
     last_rebind_ms: u64,
+    /// Where packets go now.
     server_addr: SocketAddr,
+    /// Where the server last answered.
+    confirmed_addr: SocketAddr,
+    /// Where the server may be now, ending with the confirmed address. Empty once it
+    /// has answered.
+    candidates: Vec<SocketAddr>,
+    next_candidate: usize,
     key: SessionKey,
     packet_codec: PacketCodec,
     packet_receiver: PacketReceiver,
@@ -282,6 +290,9 @@ impl SessionDriver {
                 socket: Some(bind_for(parts.server_addr).await?),
                 last_rebind_ms: 0,
                 server_addr: parts.server_addr,
+                confirmed_addr: parts.server_addr,
+                candidates: Vec::new(),
+                next_candidate: 0,
                 packet_codec: PacketCodec::new(&key),
                 packet_receiver: PacketReceiver::restore(
                     &key,
@@ -418,12 +429,18 @@ impl SessionDriver {
                             let now_ms = self.now_ms()?;
                             self.rebind(now_ms).await?;
                         }
+                        Wake::Command(SessionCommand::MoveTo(addresses)) => {
+                            if self.move_to(addresses) {
+                                let now_ms = self.now_ms()?;
+                                self.rebind(now_ms).await?;
+                            }
+                        }
                         Wake::Command(command) => self.handle_command(command)?,
                         Wake::Datagram(result) => {
-                            let Some((length, source)) = self.classify_receive(result)? else {
+                            let Some(length) = self.classify_receive(result)? else {
                                 continue;
                             };
-                            if self.handle_datagram(&mut inbound[..length], source)?
+                            if self.handle_datagram(&mut inbound[..length])?
                                 == DatagramOutcome::RemoteShutdown
                             {
                                 let now_ms = self.now_ms()?;
@@ -493,6 +510,10 @@ impl SessionDriver {
             }
             // Dropping a `Suspend` reply tells its caller that the Session is closing.
             SessionCommand::Suspend(_) | SessionCommand::Resume | SessionCommand::Rebind => {}
+            // While suspended: the new socket follows on resume.
+            SessionCommand::MoveTo(addresses) => {
+                self.move_to(addresses);
+            }
         }
         Ok(())
     }
@@ -547,7 +568,7 @@ impl SessionDriver {
             return None;
         }
         Snapshot {
-            server_addr: self.server_addr,
+            server_addr: self.confirmed_addr,
             key: *self.key.as_bytes(),
             next_sequence: self.send_sequence.peek()?,
             next_fragment_identifier: self.fragment_identifier.0?,
@@ -561,13 +582,18 @@ impl SessionDriver {
 
     /// Switches to a new local endpoint and tells the server about it right away.
     async fn rebind(&mut self, now_ms: u64) -> Result<(), DriverError> {
-        self.socket = Some(bind_for(self.server_addr).await?);
-        self.last_rebind_ms = now_ms;
-        self.receive_not_before_ms = 0;
+        self.rebind_socket(now_ms).await?;
         let state = self.synchronization.advance_local()?;
         self.client_history.checkpoint(state);
         self.scheduler.note_local_change(now_ms)?;
         self.scheduler.defer_send(now_ms, 0)?;
+        Ok(())
+    }
+
+    async fn rebind_socket(&mut self, now_ms: u64) -> Result<(), DriverError> {
+        self.socket = Some(bind_for(self.server_addr).await?);
+        self.last_rebind_ms = now_ms;
+        self.receive_not_before_ms = 0;
         Ok(())
     }
 
@@ -577,10 +603,46 @@ impl SessionDriver {
             return Ok(());
         };
         let quiet_since = last_contact_ms.max(self.last_rebind_ms);
-        if now_ms.saturating_sub(quiet_since) >= REBIND_INTERVAL_MS {
+        // Quickly at first. After one round it is more likely that there is no network.
+        let interval_ms = if self.next_candidate < self.candidates.len() {
+            MOVE_INTERVAL_MS
+        } else {
+            REBIND_INTERVAL_MS
+        };
+        if now_ms.saturating_sub(quiet_since) >= interval_ms {
+            self.try_next_candidate();
             self.rebind(now_ms).await?;
         }
         Ok(())
+    }
+
+    /// Returns whether packets now go elsewhere, which takes a new socket.
+    fn move_to(&mut self, addresses: Vec<IpAddr>) -> bool {
+        let confirmed = self.confirmed_addr;
+        let previous = self.server_addr;
+        self.candidates.clear();
+        self.next_candidate = 0;
+        if addresses.is_empty() || addresses.contains(&confirmed.ip()) {
+            self.server_addr = confirmed;
+        } else {
+            self.candidates = addresses
+                .into_iter()
+                .map(|address| SocketAddr::new(address, confirmed.port()))
+                .collect();
+            // The server certainly listens on the kind of address that worked before.
+            self.candidates
+                .sort_by_key(|address| address.is_ipv4() != confirmed.is_ipv4());
+            self.candidates.push(confirmed);
+            self.try_next_candidate();
+        }
+        self.server_addr != previous
+    }
+
+    fn try_next_candidate(&mut self) {
+        if !self.candidates.is_empty() {
+            self.server_addr = self.candidates[self.next_candidate % self.candidates.len()];
+            self.next_candidate += 1;
+        }
     }
 
     fn advance_client(
@@ -708,11 +770,11 @@ impl SessionDriver {
     fn classify_receive(
         &mut self,
         result: std::io::Result<(usize, SocketAddr)>,
-    ) -> Result<Option<(usize, SocketAddr)>, DriverError> {
+    ) -> Result<Option<usize>, DriverError> {
         match result {
-            Ok(received) => {
+            Ok((length, _)) => {
                 self.receive_not_before_ms = 0;
-                Ok(Some(received))
+                Ok(Some(length))
             }
             Err(error)
                 if *self.state_tx.borrow() == SessionState::Active
@@ -771,12 +833,8 @@ impl SessionDriver {
         self.send_transport_instruction(instruction, now_ms).await
     }
 
-    fn handle_datagram(
-        &mut self,
-        datagram: &mut [u8],
-        source: SocketAddr,
-    ) -> Result<DatagramOutcome, DriverError> {
-        let Some(instruction) = self.decode_datagram(datagram, source)? else {
+    fn handle_datagram(&mut self, datagram: &mut [u8]) -> Result<DatagramOutcome, DriverError> {
+        let Some(instruction) = self.decode_datagram(datagram)? else {
             return Ok(DatagramOutcome::Continue);
         };
         if instruction.is_shutdown() {
@@ -791,13 +849,11 @@ impl SessionDriver {
     fn decode_datagram(
         &mut self,
         datagram: &mut [u8],
-        source: SocketAddr,
     ) -> Result<Option<TransportInstruction>, DriverError> {
         let now_ms = self.now_ms()?;
-        let opened = match self
-            .packet_receiver
-            .open_from(self.server_addr, source, datagram)
-        {
+        // From any address: a server that listens on all of its own may answer from
+        // another one than it was reached at. The encryption tells what is genuine.
+        let opened = match self.packet_receiver.open(datagram) {
             Ok(opened) => opened,
             Err(
                 PacketError::DatagramTooShort
@@ -805,11 +861,14 @@ impl SessionDriver {
                 | PacketError::WrongDirection
                 | PacketError::AuthenticationFailed
                 | PacketError::Replay
-                | PacketError::TooOld
-                | PacketError::UnexpectedSource,
+                | PacketError::TooOld,
             ) => return Ok(None),
             Err(error) => return Err(error.into()),
         };
+        // An answer on this socket, which only ever sent to this address.
+        self.confirmed_addr = self.server_addr;
+        self.candidates.clear();
+        self.next_candidate = 0;
         let sequence = opened.sequence;
         let decoded = fragment::decode(opened.plaintext)?;
         self.datagram_timing.observe_received(
@@ -950,6 +1009,11 @@ impl SessionDriver {
                 return Ok(SessionExit::CloseTimedOut);
             }
             if now_ms >= next_send_ms {
+                let waited_ms = now_ms.saturating_sub(self.last_rebind_ms);
+                if !self.candidates.is_empty() && waited_ms >= INITIAL_RETRANSMISSION_TIMEOUT_MS {
+                    self.try_next_candidate();
+                    self.rebind_socket(now_ms).await?;
+                }
                 match self.send_shutdown_request(now_ms).await? {
                     TransportSendOutcome::Sent => {
                         next_send_ms = now_ms
@@ -1002,13 +1066,19 @@ impl SessionDriver {
             )
             .await
             {
+                Wake::Command(SessionCommand::MoveTo(addresses)) => {
+                    if self.move_to(addresses) {
+                        let now_ms = self.now_ms()?;
+                        self.rebind_socket(now_ms).await?;
+                        next_send_ms = now_ms;
+                    }
+                }
                 Wake::Command(command) => self.handle_command(command)?,
                 Wake::Datagram(result) => {
-                    let Some((length, source)) = self.classify_receive(result)? else {
+                    let Some(length) = self.classify_receive(result)? else {
                         continue;
                     };
-                    let Some(instruction) = self.decode_datagram(&mut inbound[..length], source)?
-                    else {
+                    let Some(instruction) = self.decode_datagram(&mut inbound[..length])? else {
                         continue;
                     };
                     let acknowledged = instruction.acknowledged_state == SHUTDOWN_STATE;

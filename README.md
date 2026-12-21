@@ -7,8 +7,8 @@
 Shellock is an Android terminal client for **SSH**, **mosh** and **telnet**. It is built for
 working in a real Unix shell from a touch keyboard, without being careless with your keys.
 
-> **Status:** 0.1, complete but young. Tested on emulators with Android 16 and 17 against OpenSSH 10.6,
-> mosh 1.4 and a Linux telnetd, and in use on a phone with Android 16. See [docs/PLAN.md](docs/PLAN.md) for the design.
+> **Status:** complete but young. Tested on emulators with Android 16 and 17 against OpenSSH 10.6,
+> mosh 1.4 and a Linux telnetd, and in use on a phone with Android 16.
 
 ## What it does
 
@@ -104,6 +104,10 @@ working in a real Unix shell from a touch keyboard, without being careless with 
 - If Android kills Shellock while it is on screen, its mosh sessions are lost. Saving their state
   while they are active would risk reusing encryption nonces.
 
+## To do
+
+Not there yet, but on the list: SFTP, port forwarding, agent forwarding, cloud sync, and FIDO2 keys.
+
 ## Building
 
 You need JDK 17, the Android SDK (platform 37.1, NDK 27.1, CMake 3.22.1), and Rust with the Android targets:
@@ -156,7 +160,7 @@ GitHub runs these for every push and pull request, see [`build.yml`](.github/wor
 | `rust/shellock-ffi/` | Kotlin bindings (UniFFI) |
 | `licenses/` | Licence texts and the list of bundled software |
 | `tools/` | Scripts for release builds, fonts and the logo |
-| `docs/` | Design and implementation plan, logo |
+| `docs/` | Logo |
 
 ## Licence
 

@@ -52,6 +52,61 @@ abstract class ConnectionDao {
         return id
     }
 
+    /** Also replaces the connection's routes and hops. Returns the connection's ID. */
+    @Transaction
+    open suspend fun save(connection: Connection, snippetIds: List<Long>, routing: Routing): Long {
+        val id = save(connection, snippetIds)
+        clearHops(id)
+        clearRoutes(id)
+        insertHops(routing.hops.mapIndexed { index, hop -> hop.copy(id = 0, connectionId = id, routeId = null, position = index) })
+        routing.routes.forEachIndexed { position, (route, hops) ->
+            val routeId = insertRoute(route.copy(id = 0, connectionId = id, position = position))
+            insertHops(hops.mapIndexed { index, hop -> hop.copy(id = 0, connectionId = id, routeId = routeId, position = index) })
+        }
+        return id
+    }
+
+    @Query("SELECT * FROM route WHERE connectionId = :connectionId ORDER BY position")
+    protected abstract suspend fun routes(connectionId: Long): List<Route>
+
+    @Query("SELECT * FROM hop WHERE connectionId = :connectionId ORDER BY position")
+    protected abstract suspend fun hops(connectionId: Long): List<RouteHop>
+
+    @Transaction
+    open suspend fun routing(connectionId: Long): Routing {
+        val hops = hops(connectionId).groupBy { it.routeId }
+        return Routing(
+            hops[null].orEmpty(),
+            routes(connectionId).map { RouteWithHops(it, hops[it.id].orEmpty()) },
+        )
+    }
+
+    /** The connections that go through [savedConnectionId] on one of their routes. */
+    @Query(
+        "SELECT * FROM connection WHERE id IN (SELECT connectionId FROM hop WHERE savedConnectionId = :savedConnectionId) " +
+            "ORDER BY CASE WHEN name = '' THEN host ELSE name END COLLATE NOCASE",
+    )
+    abstract suspend fun goingThrough(savedConnectionId: Long): List<Connection>
+
+    /** Adds what was entered while connecting through this hop. Null leaves a field as it is. */
+    @Query(
+        "UPDATE hop SET username = COALESCE(:username, username), " +
+            "password = COALESCE(:password, password), keyId = COALESCE(:keyId, keyId) WHERE id = :id",
+    )
+    abstract suspend fun keepHopLogin(id: Long, username: String?, password: ByteArray?, keyId: Long?)
+
+    @Query("DELETE FROM hop WHERE connectionId = :connectionId")
+    protected abstract suspend fun clearHops(connectionId: Long)
+
+    @Query("DELETE FROM route WHERE connectionId = :connectionId")
+    protected abstract suspend fun clearRoutes(connectionId: Long)
+
+    @Insert
+    protected abstract suspend fun insertRoute(route: Route): Long
+
+    @Insert
+    protected abstract suspend fun insertHops(hops: List<RouteHop>)
+
     @Query("DELETE FROM connection WHERE id = :id")
     abstract suspend fun delete(id: Long)
 }
@@ -156,6 +211,9 @@ abstract class VaultDao {
     @Query("UPDATE connection SET password = NULL")
     protected abstract suspend fun clearConnectionPasswords()
 
+    @Query("UPDATE hop SET password = NULL")
+    protected abstract suspend fun clearHopPasswords()
+
     /** Removes the vault with everything that only it could decrypt. */
     @Transaction
     open suspend fun reset() {
@@ -163,15 +221,16 @@ abstract class VaultDao {
         deleteSshKeys()
         clearIdentityPasswords()
         clearConnectionPasswords()
+        clearHopPasswords()
     }
 }
 
 @Database(
     entities = [
         SshKey::class, Identity::class, Connection::class, Snippet::class,
-        StartupSnippet::class, KnownHost::class, VaultKey::class,
+        StartupSnippet::class, KnownHost::class, VaultKey::class, Route::class, RouteHop::class,
     ],
-    version = 3,
+    version = 4,
 )
 abstract class ShellockDatabase : RoomDatabase() {
     abstract fun connections(): ConnectionDao
@@ -194,4 +253,29 @@ private val RemoteCopy = object : Migration(2, 3) {
     override fun migrate(db: SupportSQLiteDatabase) = db.execSQL("ALTER TABLE connection ADD COLUMN remoteCopy INTEGER")
 }
 
-val Migrations = arrayOf(BarePublicKeys, RemoteCopy)
+private val RoutesAndHops = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `route` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `connectionId` INTEGER NOT NULL, " +
+                "`position` INTEGER NOT NULL, `name` TEXT NOT NULL, `host` TEXT NOT NULL, `port` INTEGER NOT NULL, " +
+                "`wifiNames` TEXT NOT NULL, `mobile` INTEGER NOT NULL, `vpn` INTEGER NOT NULL, " +
+                "FOREIGN KEY(`connectionId`) REFERENCES `connection`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_route_connectionId` ON `route` (`connectionId`)")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `hop` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `connectionId` INTEGER NOT NULL, " +
+                "`routeId` INTEGER, `position` INTEGER NOT NULL, `kind` TEXT NOT NULL, `savedConnectionId` INTEGER, " +
+                "`host` TEXT NOT NULL, `port` INTEGER NOT NULL, `identityId` INTEGER, `username` TEXT, `password` BLOB, `keyId` INTEGER, " +
+                "FOREIGN KEY(`connectionId`) REFERENCES `connection`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , " +
+                "FOREIGN KEY(`routeId`) REFERENCES `route`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , " +
+                "FOREIGN KEY(`savedConnectionId`) REFERENCES `connection`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL , " +
+                "FOREIGN KEY(`identityId`) REFERENCES `identity`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL , " +
+                "FOREIGN KEY(`keyId`) REFERENCES `ssh_key`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL )",
+        )
+        for (column in listOf("connectionId", "routeId", "savedConnectionId", "identityId", "keyId")) {
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_hop_$column` ON `hop` (`$column`)")
+        }
+    }
+}
+
+val Migrations = arrayOf(BarePublicKeys, RemoteCopy, RoutesAndHops)

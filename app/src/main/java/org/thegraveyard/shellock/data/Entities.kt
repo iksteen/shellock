@@ -95,6 +95,95 @@ data class Connection(
     override fun hashCode() = id.hashCode()
 }
 
+/**
+ * Another way to reach a connection's server, on certain networks. The connection's own host and
+ * port are the route for all other networks, "Anywhere else"; routes are tried before it, in order.
+ */
+@Entity(
+    tableName = "route",
+    foreignKeys = [ForeignKey(Connection::class, ["id"], ["connectionId"], onDelete = ForeignKey.CASCADE)],
+    indices = [Index("connectionId")],
+)
+data class Route(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val connectionId: Long = 0,
+    val position: Int = 0,
+    val name: String = "",
+    val host: String = "",
+    val port: Int = Protocol.SSH.defaultPort,
+    /** Names of Wi-Fi networks (SSIDs), one per line. */
+    val wifiNames: String = "",
+    val mobile: Boolean = false,
+    /** Any VPN: Android does not tell apps which one. */
+    val vpn: Boolean = false,
+) {
+    val wifi get() = wifiNames.lines().filter { it.isNotEmpty() }
+
+    fun withWifi(names: List<String>) = copy(wifiNames = names.filter { it.isNotEmpty() }.distinct().joinToString("\n"))
+}
+
+enum class HopKind { SSH, SOCKS5, HTTP }
+
+/**
+ * A jump host or proxy on the way to a connection's server, in [position] order from the phone.
+ * [routeId] null: on the connection's own route.
+ *
+ * An SSH hop is either another saved connection, [savedConnectionId], or a host of its own with
+ * its own login. A proxy has a host and an optional login of [username] and [password].
+ */
+@Entity(
+    tableName = "hop",
+    foreignKeys = [
+        ForeignKey(Connection::class, ["id"], ["connectionId"], onDelete = ForeignKey.CASCADE),
+        ForeignKey(Route::class, ["id"], ["routeId"], onDelete = ForeignKey.CASCADE),
+        // A hop that lost its connection refuses to connect, rather than silently being left out.
+        ForeignKey(Connection::class, ["id"], ["savedConnectionId"], onDelete = ForeignKey.SET_NULL),
+        ForeignKey(Identity::class, ["id"], ["identityId"], onDelete = ForeignKey.SET_NULL),
+        ForeignKey(SshKey::class, ["id"], ["keyId"], onDelete = ForeignKey.SET_NULL),
+    ],
+    indices = [Index("connectionId"), Index("routeId"), Index("savedConnectionId"), Index("identityId"), Index("keyId")],
+)
+class RouteHop(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val connectionId: Long = 0,
+    val routeId: Long? = null,
+    val position: Int = 0,
+    val kind: HopKind = HopKind.SSH,
+    val savedConnectionId: Long? = null,
+    val host: String = "",
+    val port: Int = Protocol.SSH.defaultPort,
+    val identityId: Long? = null,
+    val username: String? = null,
+    /** Sealed by the vault. */
+    val password: ByteArray? = null,
+    val keyId: Long? = null,
+) {
+    val usesSavedConnection get() = kind == HopKind.SSH && savedConnectionId != null
+
+    fun copy(
+        id: Long = this.id,
+        connectionId: Long = this.connectionId,
+        routeId: Long? = this.routeId,
+        position: Int = this.position,
+        kind: HopKind = this.kind,
+        savedConnectionId: Long? = this.savedConnectionId,
+        host: String = this.host,
+        port: Int = this.port,
+        identityId: Long? = this.identityId,
+        username: String? = this.username,
+        password: ByteArray? = this.password,
+        keyId: Long? = this.keyId,
+    ) = RouteHop(id, connectionId, routeId, position, kind, savedConnectionId, host, port, identityId, username, password, keyId)
+}
+
+/** A route with its hops, in order. */
+data class RouteWithHops(val route: Route, val hops: List<RouteHop>)
+
+/** How a connection reaches its server: hops on its own route, and the routes tried before it. */
+data class Routing(val hops: List<RouteHop> = emptyList(), val routes: List<RouteWithHops> = emptyList()) {
+    val isDirect get() = hops.isEmpty() && routes.isEmpty()
+}
+
 @Entity(tableName = "snippet")
 data class Snippet(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,

@@ -3,10 +3,8 @@ package org.thegraveyard.shellock.data
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import java.io.File
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
-import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -29,23 +27,7 @@ class SshKeyTest {
         assertEquals("ssh-ed25519 AAAA a ssh-rsa BBBB", key.publicLine("a\r\nssh-rsa BBBB\n"))
     }
 
-    /** Makes the database as version 1 of its schema did. */
-    private fun createVersion1(vararg statements: String) {
-        val schema = JSONObject(File("schemas/${ShellockDatabase::class.java.name}/1.json").readText()).getJSONObject("database")
-        context.openOrCreateDatabase(NAME, Context.MODE_PRIVATE, null).use { db ->
-            val entities = schema.getJSONArray("entities")
-            for (i in 0 until entities.length()) {
-                val entity = entities.getJSONObject(i)
-                val indices = entity.optJSONArray("indices")
-                val sql = listOf(entity) + (0 until (indices?.length() ?: 0)).map { indices!!.getJSONObject(it) }
-                sql.forEach { db.execSQL(it.getString("createSql").replace("\${TABLE_NAME}", entity.getString("tableName"))) }
-            }
-            val setup = schema.getJSONArray("setupQueries")
-            for (i in 0 until setup.length()) db.execSQL(setup.getString(i))
-            statements.forEach(db::execSQL)
-            db.version = 1
-        }
-    }
+    private fun createVersion1(vararg statements: String) = createDatabase(context, NAME, 1, *statements)
 
     @Test
     fun keysOfVersion1KeepOnlyTheKeyItself() = runTest {

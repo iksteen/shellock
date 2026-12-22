@@ -21,6 +21,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -177,6 +178,30 @@ class OscSequenceTest {
         val line = snapshot.lines[0]
         val text = line.cells.take(10).map { it.char }.joinToString("")
         assertEquals("Click here", text)
+    }
+
+    @Test
+    fun testOsc8LinksThatWrapOrEndAtTheEdge() = runBlocking {
+        val emulator = TerminalEmulatorFactory.create(
+            initialRows = 24,
+            initialCols = 20,
+        )
+        // The first wraps after "abc", the second ends in the last column.
+        emulator.writeInput("12345678901234567\u001B]8;;https://a\u001B\\abcdef\u001B]8;;\u001B\\\r\n".toByteArray())
+        emulator.writeInput("1234567890123456\u001B]8;;https://b\u001B\\wxyz\u001B]8;;\u001B\\".toByteArray())
+        // And this one starts on the next row, although the cursor was on the last column.
+        emulator.writeInput("\r\n12345678901234567890\u001B]8;;https://c\u001B\\gh\u001B]8;;\u001B\\".toByteArray())
+
+        val lines = getSnapshot(emulator as TerminalEmulatorImpl).lines
+        fun link(row: Int, col: Int) = lines[row].getHyperlinkUrlAt(col)
+        assertNull(link(0, 16))
+        for (col in 17..19) assertEquals("https://a", link(0, col))
+        for (col in 0..2) assertEquals("https://a", link(1, col))
+        assertNull(link(1, 3))
+        assertNull(link(2, 15))
+        for (col in 16..19) assertEquals("https://b", link(2, col))
+        assertNull(link(3, 19))
+        for (col in 0..1) assertEquals("https://c", link(4, col))
     }
 
     @Test

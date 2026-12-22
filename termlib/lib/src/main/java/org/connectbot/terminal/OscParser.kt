@@ -108,7 +108,7 @@ internal class OscParser {
         cursorCol: Int,
         cols: Int,
     ): List<Action> = when (command) {
-        8 -> handleOsc8(payload, cursorRow, cursorCol)
+        8 -> handleOsc8(payload, cursorRow, cursorCol, cols)
         9 -> handleOsc9(payload)
         52 -> handleOsc52(payload)
         133 -> handleOsc133(payload, cursorRow, cursorCol, cols)
@@ -206,8 +206,29 @@ internal class OscParser {
      * This enables clickable links in the terminal while maintaining the display
      * text separately from the URL for accessibility.
      */
-    private fun handleOsc8(payload: String, cursorRow: Int, cursorCol: Int): List<Action> {
+    private fun handleOsc8(payload: String, cursorRow: Int, cursorCol: Int, cols: Int): List<Action> {
         val actions = mutableListOf<Action>()
+
+        /** The rows that the text of the link wrapped over, from its start to the cursor. */
+        fun linkSegments(url: String) {
+            if (cursorRow < hyperlinkStartRow) return
+            for (row in hyperlinkStartRow..cursorRow) {
+                val start = if (row == hyperlinkStartRow) hyperlinkStartCol else 0
+                val end = if (row == cursorRow) cursorCol else cols
+                if (start < end.coerceAtMost(cols)) {
+                    actions.add(
+                        Action.AddSegment(
+                            row = row,
+                            startCol = start,
+                            endCol = end.coerceAtMost(cols),
+                            type = SemanticType.HYPERLINK,
+                            metadata = url,
+                            promptId = currentPromptId,
+                        ),
+                    )
+                }
+            }
+        }
 
         // Payload format: "params;URL"
         val separatorIndex = payload.indexOf(';')
@@ -220,19 +241,7 @@ internal class OscParser {
             // End hyperlink - create segment if we have an active hyperlink
             val activeUrl = activeHyperlinkUrl
             if (activeUrl != null) {
-                // Handle single-line hyperlink
-                if (hyperlinkStartRow == cursorRow && hyperlinkStartCol < cursorCol) {
-                    actions.add(
-                        Action.AddSegment(
-                            row = cursorRow,
-                            startCol = hyperlinkStartCol,
-                            endCol = cursorCol,
-                            type = SemanticType.HYPERLINK,
-                            metadata = activeUrl,
-                            promptId = currentPromptId,
-                        ),
-                    )
-                }
+                linkSegments(activeUrl)
                 // Clear active hyperlink state
                 activeHyperlinkUrl = null
                 activeHyperlinkId = null
@@ -240,19 +249,9 @@ internal class OscParser {
         } else {
             // Start new hyperlink
             // If we have an active hyperlink, close it first (shouldn't happen normally)
+            // Replaced without an end: only on its own row, as the cursor may have moved elsewhere.
             val activeUrl = activeHyperlinkUrl
-            if (activeUrl != null && hyperlinkStartRow == cursorRow && hyperlinkStartCol < cursorCol) {
-                actions.add(
-                    Action.AddSegment(
-                        row = cursorRow,
-                        startCol = hyperlinkStartCol,
-                        endCol = cursorCol,
-                        type = SemanticType.HYPERLINK,
-                        metadata = activeUrl,
-                        promptId = currentPromptId,
-                    ),
-                )
-            }
+            if (activeUrl != null && hyperlinkStartRow == cursorRow) linkSegments(activeUrl)
 
             // Parse optional id from params
             activeHyperlinkId = parseHyperlinkId(params)

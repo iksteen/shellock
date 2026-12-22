@@ -20,3 +20,8 @@
   full-screen program (`?1049l`) brought back libvterm's black background. `DefaultColorsTest.kt` (new).
 - `TerminalTextPaint.kt`, `PackedCells.kt`, `Terminal.kt`: `symbolTypeface` parameter, for symbols that Android's fonts
   lack or have only as emoji. `SymbolTypefaceTest.kt` (new).
+- OSC 8 links:
+  - `OscParser.kt`: a link that wraps covers the rows it wraps over, not only the row where it ends.
+  - `libvterm` (`vterm.h`, `state.c`: `vterm_state_get_phantom`) and `Terminal.cpp`: a link that ends or starts on
+    the last column of a row covers that column, or starts on the next row.
+  - Tests in `OscParserTest.kt` and `OscSequenceTest.kt`.

@@ -698,7 +698,10 @@ int Terminal::termOscFallback(int command, VTermStringFragment frag, void* user)
         if (term->mOsc1337Image && term->imageFragment(false, frag) >= 0) return 1;
     }
     VTermPos cursor{};
-    vterm_state_get_cursorpos(vterm_obtain_state(term->mVt), &cursor);
+    VTermState* state = vterm_obtain_state(term->mVt);
+    vterm_state_get_cursorpos(state, &cursor);
+    // Behind the last column, so that a link there covers it, and one that starts there does not.
+    if (command == 8 && vterm_state_get_phantom(state)) cursor.col++;
     if (frag.initial && command == 8) term->mOscCursorPos = cursor;
     if (command == 8) cursor = term->mOscCursorPos;
     return term->invokeTextFragment(0, command, frag, cursor.row, cursor.col);

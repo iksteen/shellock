@@ -155,17 +155,10 @@ fn stock_1_4_0_public_session_preserves_printable_unicode() {
 #[ignore = "requires a locally installed stock mosh-server 1.4.0"]
 fn a_newer_server_passes_links_on() {
     assert_stock_1_4_0("mosh-server");
-    let version = Command::new("mosh-server")
-        .arg("--version")
-        .output()
-        .unwrap();
-    // Built from a commit after the release, which added links.
-    if !version
-        .stdout
-        .windows(11)
-        .any(|part| part == b"mosh-1.4.0-")
-    {
-        eprintln!("skipped: mosh-server 1.4.0 has no links");
+    // Builds after the release write links, and the code for them is in the program. Its version
+    // does not tell, as distributions add their own suffixes to it.
+    if !server_writes_links() {
+        eprintln!("skipped: this mosh-server drops links");
         return;
     }
     let (bootstrap, mut server) = start_stock_server("60800:60819");
@@ -848,6 +841,18 @@ fn stock_1_4_0_private_session_preserves_sustained_io_under_output_backpressure(
     });
 
     assert!(server.terminate(), "stock server fixture did not clean up");
+}
+
+fn server_writes_links() -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let Some(program) = std::env::split_paths(&path)
+        .map(|directory| directory.join("mosh-server"))
+        .find(|program| program.is_file())
+    else {
+        return false;
+    };
+    let bytes = std::fs::read(program).unwrap();
+    bytes.windows(4).any(|part| part == b"\x1b]8;")
 }
 
 fn start_stock_server(port_range: &str) -> (Bootstrap, DetachedProcessGuard) {

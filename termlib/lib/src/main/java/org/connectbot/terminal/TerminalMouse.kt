@@ -81,7 +81,13 @@ internal class MouseReporter(
  * A tap clicks and a swipe turns the wheel, also with two fingers. Holding still first presses
  * the left button, until the finger is lifted.
  */
-internal suspend fun AwaitPointerEventScope.touchMouseGesture(down: PointerInputChange, reporter: MouseReporter, onHold: () -> Unit) {
+/** [onTap] can take a tap for itself, by returning true, instead of the program getting a click. */
+internal suspend fun AwaitPointerEventScope.touchMouseGesture(
+    down: PointerInputChange,
+    reporter: MouseReporter,
+    onTap: (Offset) -> Boolean,
+    onHold: () -> Unit,
+) {
     down.consume()
     val start = try {
         withTimeout(viewConfiguration.longPressTimeoutMillis) { awaitTouchStart(down) }
@@ -89,7 +95,7 @@ internal suspend fun AwaitPointerEventScope.touchMouseGesture(down: PointerInput
         TouchStart.Hold
     }
     when (start) {
-        TouchStart.Tap -> {
+        TouchStart.Tap -> if (!onTap(down.position)) {
             reporter.button(down.position, MouseButton.LEFT, true)
             reporter.button(down.position, MouseButton.LEFT, false)
         }

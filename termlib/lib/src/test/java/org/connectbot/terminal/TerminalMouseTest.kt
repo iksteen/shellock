@@ -40,6 +40,7 @@ class TerminalMouseTest {
     val composeTestRule = createAndroidComposeRule<ComponentActivity>()
 
     private val sent = CopyOnWriteArrayList<String>()
+    private val links = CopyOnWriteArrayList<String>()
     private var mouseEnabled by mutableStateOf(true)
     private var ctrl = false
     private lateinit var emulator: TerminalEmulatorImpl
@@ -58,6 +59,8 @@ class TerminalMouseTest {
             initialRows = 24,
             initialCols = 80,
             onKeyboardInput = { sent.add(String(it, Charsets.ISO_8859_1)) },
+            // As in the app.
+            autoDetectUrls = true,
         ) as TerminalEmulatorImpl
         composeTestRule.setContent {
             TerminalWithAccessibility(
@@ -65,6 +68,7 @@ class TerminalMouseTest {
                 modifier = Modifier.size(600.dp, 800.dp),
                 modifierManager = modifiers,
                 mouseEnabled = mouseEnabled,
+                onHyperlinkClick = { links.add(it) },
             )
         }
         composeTestRule.waitForTerminalIdle(emulator)
@@ -102,6 +106,18 @@ class TerminalMouseTest {
         receive("\u001b[?1006l")
         composeTestRule.onRoot().performTouchInput { click(cell(7, 3)) }
         assertEquals("\u001b[M ${'!' + 6}${'!' + 2}\u001b[M#${'!' + 6}${'!' + 2}", sent())
+    }
+
+    @Test
+    fun aTapOnALinkOpensItInsteadOfClicking() {
+        show("\u001b[?1000h\u001b[?1006h\u001b[3;1Hsee https://example.org/x here")
+        composeTestRule.onRoot().performTouchInput { click(cell(12, 3)) }
+        assertEquals("", sent())
+        assertEquals(listOf("https://example.org/x"), links)
+
+        composeTestRule.onRoot().performTouchInput { click(cell(2, 3)) }
+        assertEquals("\u001b[<0;2;3M\u001b[<0;2;3m", sent())
+        assertEquals(1, links.size)
     }
 
     @Test

@@ -1234,6 +1234,15 @@ internal fun TerminalWithAccessibility(
                     val touchSlopSquared =
                         viewConfiguration.touchSlop * viewConfiguration.touchSlop
                     var scrollJob: Job? = null
+                    fun linkAt(position: Offset): String? {
+                        val col = (position.x / baseCharWidth).toInt().coerceIn(0, screenState.snapshot.cols - 1)
+                        val row = (position.y / baseCharHeight).toInt().coerceIn(0, screenState.snapshot.rows - 1)
+                        return screenState.getHyperlinkUrlAt(
+                            row,
+                            textPaint.logicalColumn(screenState, row, col, baseCharWidth),
+                            terminalEmulator.autoDetectUrls,
+                        )
+                    }
                     coroutineScope {
                         awaitEachGesture {
                             var gestureType: GestureType = GestureType.Undetermined
@@ -1251,7 +1260,11 @@ internal fun TerminalWithAccessibility(
                                 if (down.isPhysicalMouse) {
                                     physicalMouseGesture(down, reporter)
                                 } else {
-                                    touchMouseGesture(down, reporter) {
+                                    // A program that uses the mouse rarely does anything with a tap on a link.
+                                    touchMouseGesture(
+                                        down, reporter,
+                                        onTap = { position -> linkAt(position)?.also(currentOnHyperlinkClick) != null },
+                                    ) {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     }
                                 }
@@ -1765,16 +1778,7 @@ internal fun TerminalWithAccessibility(
                                     if (selectionManager.mode != SelectionMode.NONE) {
                                         selectionManager.clearSelection()
                                     } else {
-                                        // Check if tap is on a hyperlink
-                                        val tapCol = (down.position.x / baseCharWidth).toInt()
-                                            .coerceIn(0, screenState.snapshot.cols - 1)
-                                        val tapRow = (down.position.y / baseCharHeight).toInt()
-                                            .coerceIn(0, screenState.snapshot.rows - 1)
-                                        val hyperlinkUrl = screenState.getHyperlinkUrlAt(
-                                            tapRow,
-                                            textPaint.logicalColumn(screenState, tapRow, tapCol, baseCharWidth),
-                                            terminalEmulator.autoDetectUrls,
-                                        )
+                                        val hyperlinkUrl = linkAt(down.position)
 
                                         if (hyperlinkUrl != null) {
                                             // User tapped on a hyperlink

@@ -64,8 +64,8 @@ working in a real Unix shell from a touch keyboard, without being careless with 
 - **Symbols that Android lacks**, such as `⏵`, Powerline separators and legacy computing shapes, come
   from a small built-in font.
 - **Mouse support** with standard terminal mouse codes: tap to click, swipe to scroll, hold
-  and then move to drag. Physical mice work too. Swiping also scrolls full-screen programs that do not
-  use the mouse, such as `less`.
+  and then move to drag. A tap on a link still opens it. Physical mice work too. Swiping also
+  scrolls full-screen programs that do not use the mouse, such as `less`.
 
 ## Requirements
 

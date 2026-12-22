@@ -9,7 +9,7 @@
 - Mouse support:
   - `Terminal.cpp`/`.h`, `TerminalNative.kt`: expose `vterm_mouse_move` and `vterm_mouse_button`.
   - `TerminalEmulator.kt`: `mouseMode`, `dispatchMouseMove`, `dispatchMouseButton`.
-  - `TerminalMouse.kt` (new): touch and physical mouse gestures.
+  - `TerminalMouse.kt` (new): touch and physical mouse gestures. A tap on a link opens it instead of clicking.
   - `Terminal.kt`: `mouseEnabled` parameter, mouse gestures ahead of the normal ones, wheel of a physical mouse,
     arrow keys for scrolling in full-screen programs without mouse support.
   - `TerminalMouseTest.kt` (new).

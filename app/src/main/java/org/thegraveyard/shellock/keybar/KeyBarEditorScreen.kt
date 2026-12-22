@@ -7,10 +7,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
@@ -20,6 +16,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,15 +35,14 @@ import org.thegraveyard.shellock.ui.CodeField
 import org.thegraveyard.shellock.ui.ConfirmDialog
 import org.thegraveyard.shellock.ui.Hint
 import org.thegraveyard.shellock.ui.LocalContainer
+import org.thegraveyard.shellock.ui.LocalDragScroll
 import org.thegraveyard.shellock.ui.LocalMessages
+import org.thegraveyard.shellock.ui.ReorderItems
 import org.thegraveyard.shellock.ui.Screen
 import org.thegraveyard.shellock.ui.launchReporting
-
-private fun <T> List<T>.swapped(a: Int, b: Int) = toMutableList().apply {
-    val moved = this[a]
-    this[a] = this[b]
-    this[b] = moved
-}
+import org.thegraveyard.shellock.ui.moved
+import org.thegraveyard.shellock.ui.rememberDragScroll
+import org.thegraveyard.shellock.ui.verticalDragScroll
 
 @Composable
 fun KeyBarEditorScreen(onBack: () -> Unit) {
@@ -53,10 +50,15 @@ fun KeyBarEditorScreen(onBack: () -> Unit) {
     val messages = LocalMessages.current
     val scope = rememberCoroutineScope()
     val settings by store.settings.collectAsStateWithLifecycle()
-    val keys = settings.keyBar
+    // Shown in the new order at once, before the settings are saved.
+    var keys by remember { mutableStateOf(settings.keyBar) }
+    LaunchedEffect(settings.keyBar) { keys = settings.keyBar }
     var editing by remember { mutableStateOf<Int?>(null) }
     var confirmReset by remember { mutableStateOf(false) }
-    fun save(new: List<BarKey>) = scope.launchReporting(messages) { store.update { it.copy(keyBar = new) } }
+    fun save(new: List<BarKey>) {
+        keys = new
+        scope.launchReporting(messages) { store.update { it.copy(keyBar = new) } }
+    }
 
     Screen(
         "Key bar", onBack,
@@ -69,30 +71,21 @@ fun KeyBarEditorScreen(onBack: () -> Unit) {
             )
         },
     ) { padding ->
-        LazyColumn(
-            Modifier.fillMaxSize().padding(padding),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 96.dp),
-        ) {
-            itemsIndexed(keys) { index, key ->
-                ListItem(
-                    headlineContent = { Text(key.label, fontFamily = FontFamily.Monospace) },
-                    supportingContent = {
-                        if (key.alternates.isNotEmpty()) {
-                            Text(key.alternates.joinToString("  ") { it.label }, fontFamily = FontFamily.Monospace, maxLines = 1)
-                        }
-                    },
-                    trailingContent = {
-                        Row {
-                            IconButton({ save(keys.swapped(index, index - 1)) }, enabled = index > 0) {
-                                AppIcon(R.drawable.ic_up, "Move ${key.label} up")
+        val area = rememberDragScroll()
+        CompositionLocalProvider(LocalDragScroll provides area) {
+            Column(Modifier.fillMaxSize().padding(padding).verticalDragScroll(area).padding(bottom = 96.dp)) {
+                ReorderItems(keys, label = { it.label }, onMove = { from, to -> save(keys.moved(from, to)) }) { index, key, reorder ->
+                    ListItem(
+                        leadingContent = { reorder.handle() },
+                        headlineContent = { Text(key.label, fontFamily = FontFamily.Monospace) },
+                        supportingContent = {
+                            if (key.alternates.isNotEmpty()) {
+                                Text(key.alternates.joinToString("  ") { it.label }, fontFamily = FontFamily.Monospace, maxLines = 1)
                             }
-                            IconButton({ save(keys.swapped(index, index + 1)) }, enabled = index < keys.lastIndex) {
-                                AppIcon(R.drawable.ic_down, "Move ${key.label} down")
-                            }
-                        }
-                    },
-                    modifier = Modifier.clickable { editing = index },
-                )
+                        },
+                        modifier = Modifier.clickable { editing = index }.then(reorder.semantics),
+                    )
+                }
             }
         }
     }
@@ -121,23 +114,28 @@ private fun BarKeyDialog(key: BarKey?, onDismiss: () -> Unit, onDelete: () -> Un
         onDismissRequest = onDismiss,
         title = { Text(if (key == null) "Add key" else "Edit key") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
-                ActionEditor(action) { action = it }
-                CodeField(name, { name = it }, "Label (optional)", placeholder = action.label)
-                Text("Long press", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleSmall)
-                if (alternates.isEmpty()) Hint("Hold the key, slide to a symbol and let go.")
-                alternates.forEachIndexed { index, alternate ->
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(alternate.label, Modifier.weight(1f).clickable { editingAlternate = index }.padding(vertical = 12.dp), fontFamily = FontFamily.Monospace)
-                        IconButton({ alternates = alternates.swapped(index, index - 1) }, enabled = index > 0) {
-                            AppIcon(R.drawable.ic_up, "Move ${alternate.label} up")
-                        }
-                        IconButton({ alternates = alternates.filterIndexed { i, _ -> i != index } }) {
-                            AppIcon(R.drawable.ic_close, "Remove ${alternate.label}")
+            val area = rememberDragScroll()
+            CompositionLocalProvider(LocalDragScroll provides area) {
+                Column(Modifier.verticalDragScroll(area), Arrangement.spacedBy(8.dp)) {
+                    ActionEditor(action) { action = it }
+                    CodeField(name, { name = it }, "Label (optional)", placeholder = action.label)
+                    Text("Long press", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleSmall)
+                    if (alternates.isEmpty()) Hint("Hold the key, slide to a symbol and let go.")
+                    ReorderItems(alternates, label = { it.label }, onMove = { from, to -> alternates = alternates.moved(from, to) }) { index, alternate, reorder ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            reorder.handle()
+                            Text(
+                                alternate.label,
+                                Modifier.weight(1f).clickable { editingAlternate = index }.then(reorder.semantics).padding(vertical = 12.dp),
+                                fontFamily = FontFamily.Monospace,
+                            )
+                            IconButton({ alternates = alternates.filterIndexed { i, _ -> i != index } }) {
+                                AppIcon(R.drawable.ic_close, "Remove ${alternate.label}")
+                            }
                         }
                     }
+                    TextButton({ editingAlternate = alternates.size }) { Text("Add to long press") }
                 }
-                TextButton({ editingAlternate = alternates.size }) { Text("Add to long press") }
             }
         },
         confirmButton = {

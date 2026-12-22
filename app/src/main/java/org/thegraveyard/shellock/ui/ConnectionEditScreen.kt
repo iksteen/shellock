@@ -4,8 +4,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -227,20 +229,21 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
             Hint("Shellock uses the first route that matches the network you're on. Each route has its own host and jump chain.")
             val network by container.sessions.network.state.collectAsStateWithLifecycle()
             val current = routing.routes.indexOfFirst { it.route.matches(network) }
-            routing.routes.forEachIndexed { index, route ->
+            ReorderItems(
+                routing.routes,
+                label = { it.route.title },
+                onMove = { from, to -> routing = routing.copy(routes = routing.routes.moved(from, to)) },
+                shape = MaterialTheme.shapes.medium,
+            ) { index, route, reorder ->
                 RouteCard(
                     route.route.title, route.route.conditions(), "${route.route.host} : ${route.route.port}", route.hops,
                     current = index == current,
-                    onMoveUp = if (index > 0) {
-                        { routing = routing.copy(routes = routing.routes.toMutableList().apply { add(index - 1, removeAt(index)) }) }
-                    } else {
-                        null
-                    },
+                    reorder = reorder,
                 ) { routeEdit = RouteEdit.Other(index) }
             }
             RouteCard(
                 "Anywhere else", "Any other network, always checked last", "${form.host.ifBlank { "No host yet" }} : ${portNumber ?: form.protocol.defaultPort}",
-                routing.hops, current = current < 0, onMoveUp = null, error = showErrors && form.host.isBlank(),
+                routing.hops, current = current < 0, reorder = null, error = showErrors && form.host.isBlank(),
             ) { routeEdit = RouteEdit.Own }
             OutlinedButton({ routeEdit = RouteEdit.Other(-1) }, Modifier.fillMaxWidth()) { Text("Add a route for another network") }
         }
@@ -295,12 +298,10 @@ fun ConnectionEditScreen(id: Long, navigation: NavHostController) {
         }
 
         SectionTitle("Run after connecting")
-        startup.forEachIndexed { index, snippet ->
+        ReorderItems(startup, label = { it.name }, onMove = { from, to -> startup = startup.moved(from, to) }) { index, snippet, reorder ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("${index + 1}. ${snippet.name}", Modifier.weight(1f))
-                IconButton({ startup = startup.toMutableList().apply { add(index - 1, removeAt(index)) } }, enabled = index > 0) {
-                    AppIcon(R.drawable.ic_up, "Move ${snippet.name} up")
-                }
+                reorder.handle()
+                Text("${index + 1}. ${snippet.name}", Modifier.weight(1f).then(reorder.semantics))
                 IconButton({ startup = startup.filterIndexed { i, _ -> i != index } }) {
                     AppIcon(R.drawable.ic_close, "Remove ${snippet.name}")
                 }
@@ -417,12 +418,14 @@ private fun RouteCard(
     target: String,
     hops: List<RouteHop>,
     current: Boolean,
-    onMoveUp: (() -> Unit)?,
+    reorder: ReorderItem?,
     error: Boolean = false,
     onClick: () -> Unit,
 ) {
-    OutlinedCard(Modifier.fillMaxWidth().clickable(onClickLabel = "Edit route", onClick = onClick)) {
-        Row(Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    OutlinedCard(Modifier.fillMaxWidth().clickable(onClickLabel = "Edit route", onClick = onClick).then(reorder?.semantics ?: Modifier)) {
+        Row(Modifier.padding(start = 4.dp, top = 12.dp, bottom = 12.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Keeps the text of "Anywhere else" in line with that of the others.
+            reorder?.handle?.invoke() ?: Spacer(Modifier.size(48.dp))
             Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall)
@@ -435,7 +438,6 @@ private fun RouteCard(
                 )
                 Hint(hopCount(hops))
             }
-            if (onMoveUp != null) IconButton(onMoveUp) { AppIcon(R.drawable.ic_up, "Move $title earlier") }
         }
     }
 }

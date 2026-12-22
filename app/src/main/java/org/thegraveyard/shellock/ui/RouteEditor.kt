@@ -119,7 +119,12 @@ fun HopChain(
 
     if (hops.isNotEmpty()) {
         ChainEnd("This phone", null)
-        hops.forEachIndexed { index, hop ->
+        ReorderItems(
+            hops,
+            label = { hop -> hop.savedConnectionId?.let { id -> connections.find { it.id == id }?.title } ?: hop.host.ifBlank { "this hop" } },
+            onMove = { from, to -> onChange(hops.moved(from, to)) },
+            shape = MaterialTheme.shapes.medium,
+        ) { index, hop, reorder ->
             val saved = hop.savedConnectionId?.let { id -> connections.find { it.id == id } }
             // Its saved connection was deleted: the database then forgets which one it was.
             val lost = hop.kind == HopKind.SSH && hop.savedConnectionId == null && hop.host.isBlank()
@@ -141,16 +146,14 @@ fun HopChain(
                     } else {
                         editing.edit = HopEdit(index, hop)
                     }
-                },
+                }.then(reorder.semantics),
             ) {
-                Row(Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.padding(start = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    reorder.handle()
                     Text("${index + 1}", Modifier.padding(end = 16.dp), color = MaterialTheme.colorScheme.primary)
                     Column(Modifier.weight(1f)) {
                         Text(title, fontFamily = FontFamily.Monospace)
                         Hint(detail)
-                    }
-                    IconButton({ onChange(hops.toMutableList().apply { add(index - 1, removeAt(index)) }) }, enabled = index > 0) {
-                        AppIcon(R.drawable.ic_up, "Move $title earlier")
                     }
                     IconButton({ onChange(hops.filterIndexed { i, _ -> i != index }) }) {
                         AppIcon(R.drawable.ic_close, "Remove $title")

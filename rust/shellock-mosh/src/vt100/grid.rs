@@ -224,6 +224,7 @@ impl Grid {
     pub fn write_contents_formatted(
         &self,
         contents: &mut Vec<u8>,
+        links: &crate::links::Links,
     ) -> crate::attrs::Attrs {
         crate::term::ClearAttrs.write_buf(contents);
         crate::term::ClearScreen.write_buf(contents);
@@ -243,6 +244,7 @@ impl Grid {
                 wrapping,
                 Some(prev_pos),
                 Some(prev_attrs),
+                links,
             );
             prev_pos = new_pos;
             prev_attrs = new_attrs;
@@ -253,6 +255,7 @@ impl Grid {
             contents,
             Some(prev_pos),
             Some(prev_attrs),
+            links,
         );
 
         prev_attrs
@@ -263,6 +266,7 @@ impl Grid {
         contents: &mut Vec<u8>,
         prev: &Self,
         mut prev_attrs: crate::attrs::Attrs,
+        links: &crate::links::Links,
     ) -> crate::attrs::Attrs {
         let mut prev_pos = prev.pos;
         let mut wrapping = false;
@@ -283,6 +287,7 @@ impl Grid {
                 prev_wrapping,
                 prev_pos,
                 prev_attrs,
+                links,
             );
             prev_pos = new_pos;
             prev_attrs = new_attrs;
@@ -294,6 +299,7 @@ impl Grid {
             contents,
             Some(prev_pos),
             Some(prev_attrs),
+            links,
         );
 
         prev_attrs
@@ -304,6 +310,7 @@ impl Grid {
         contents: &mut Vec<u8>,
         prev_pos: Option<Pos>,
         prev_attrs: Option<crate::attrs::Attrs>,
+        links: &crate::links::Links,
     ) {
         let prev_attrs = prev_attrs.unwrap_or_default();
         // writing a character to the last column of a row doesn't wrap the
@@ -340,9 +347,9 @@ impl Grid {
                 } else {
                     crate::term::MoveTo::new(pos).write_buf(contents);
                 }
-                cell.attrs().write_escape_code_diff(contents, &prev_attrs);
+                cell.attrs().write_escape_code_diff(contents, &prev_attrs, links);
                 contents.extend(cell.contents().as_bytes());
-                prev_attrs.write_escape_code_diff(contents, cell.attrs());
+                prev_attrs.write_escape_code_diff(contents, cell.attrs(), links);
             } else {
                 // if the cell doesn't have contents, we can't have gotten
                 // here by drawing a character in the last column. this means
@@ -387,11 +394,13 @@ impl Grid {
                                 cell.attrs().write_escape_code_diff(
                                     contents,
                                     &prev_attrs,
+                                    links,
                                 );
                                 contents.extend(cell.contents().as_bytes());
                                 prev_attrs.write_escape_code_diff(
                                     contents,
                                     cell.attrs(),
+                                    links,
                                 );
                             }
                         } else {
@@ -399,11 +408,13 @@ impl Grid {
                             cell.attrs().write_escape_code_diff(
                                 contents,
                                 &prev_attrs,
+                                links,
                             );
                             contents.extend(cell.contents().as_bytes());
                             prev_attrs.write_escape_code_diff(
                                 contents,
                                 cell.attrs(),
+                                links,
                             );
                         }
                         contents.extend(
@@ -442,13 +453,13 @@ impl Grid {
                         .unwrap();
                     end_cell
                         .attrs()
-                        .write_escape_code_diff(contents, &prev_attrs);
+                        .write_escape_code_diff(contents, &prev_attrs, links);
                     crate::term::SaveCursor.write_buf(contents);
                     crate::term::Backspace.write_buf(contents);
                     crate::term::EraseChar::new(1).write_buf(contents);
                     crate::term::RestoreCursor.write_buf(contents);
                     prev_attrs
-                        .write_escape_code_diff(contents, end_cell.attrs());
+                        .write_escape_code_diff(contents, end_cell.attrs(), links);
                 }
             }
         } else if let Some(prev_pos) = prev_pos {

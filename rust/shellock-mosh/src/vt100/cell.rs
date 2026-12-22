@@ -1,4 +1,4 @@
-// chosen to make the size of the cell struct 32 bytes
+// chosen to make the size of the cell struct 32 bytes, before links
 const CONTENT_BYTES: usize = 22;
 
 const IS_WIDE: u8 = 0b1000_0000;
@@ -12,7 +12,7 @@ pub struct Cell {
     len: u8,
     attrs: crate::attrs::Attrs,
 }
-const _: () = assert!(std::mem::size_of::<Cell>() == 32);
+const _: () = assert!(std::mem::size_of::<Cell>() == 40);
 
 impl PartialEq<Self> for Cell {
     fn eq(&self, other: &Self) -> bool {
@@ -73,7 +73,8 @@ impl Cell {
 
     pub(crate) fn clear(&mut self, attrs: crate::attrs::Attrs) {
         self.len = 0;
-        self.attrs = attrs;
+        // Erasing leaves the colors, but not a link.
+        self.attrs = attrs.without_link();
     }
 
     /// Returns the text contents of the cell.

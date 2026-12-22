@@ -383,7 +383,8 @@ impl SessionTask {
     /// another stable category for I/O, protocol, resource, or state failure.
     pub async fn run(self) -> Result<SessionExit, SessionError> {
         let state = self.driver.state_tx.clone();
-        let result = self.driver.run().await;
+        // On the heap: the terminal states that it holds make it large.
+        let result = Box::pin(self.driver.run()).await;
         state.send_replace(SessionState::Closed);
         result.map_err(SessionError::from)
     }

@@ -29,7 +29,7 @@ impl Row {
         self.wrapped = false;
     }
 
-    fn cells(&self) -> impl Iterator<Item = &crate::Cell> {
+    pub(crate) fn cells(&self) -> impl Iterator<Item = &crate::Cell> {
         self.cells.iter()
     }
 
@@ -148,6 +148,7 @@ impl Row {
         wrapping: bool,
         prev_pos: Option<crate::grid::Pos>,
         prev_attrs: Option<crate::attrs::Attrs>,
+        links: &crate::links::Links,
     ) -> (crate::grid::Pos, crate::attrs::Attrs) {
         let mut prev_was_wide = false;
         let default_cell = crate::Cell::new();
@@ -168,7 +169,7 @@ impl Row {
         if wrapping && first_cell == &default_cell {
             let default_attrs = default_cell.attrs();
             if &prev_attrs != default_attrs {
-                default_attrs.write_escape_code_diff(contents, &prev_attrs);
+                default_attrs.write_escape_code_diff(contents, &prev_attrs, links);
                 prev_attrs = *default_attrs;
             }
             contents.push(b' ');
@@ -216,7 +217,7 @@ impl Row {
                     }
                     prev_pos = new_pos;
                     if &prev_attrs != attrs {
-                        attrs.write_escape_code_diff(contents, &prev_attrs);
+                        attrs.write_escape_code_diff(contents, &prev_attrs, links);
                         prev_attrs = *attrs;
                     }
                     crate::term::EraseChar::new(pos.col - prev_col)
@@ -242,7 +243,7 @@ impl Row {
                     }
 
                     if &prev_attrs != attrs {
-                        attrs.write_escape_code_diff(contents, &prev_attrs);
+                        attrs.write_escape_code_diff(contents, &prev_attrs, links);
                         prev_attrs = *attrs;
                     }
 
@@ -274,7 +275,7 @@ impl Row {
             }
             prev_pos = new_pos;
             if &prev_attrs != attrs {
-                attrs.write_escape_code_diff(contents, &prev_attrs);
+                attrs.write_escape_code_diff(contents, &prev_attrs, links);
                 prev_attrs = *attrs;
             }
             crate::term::ClearRowForward.write_buf(contents);
@@ -297,6 +298,7 @@ impl Row {
         prev_wrapping: bool,
         mut prev_pos: crate::grid::Pos,
         mut prev_attrs: crate::attrs::Attrs,
+        links: &crate::links::Links,
     ) -> (crate::grid::Pos, crate::attrs::Attrs) {
         let mut prev_was_wide = false;
 
@@ -312,7 +314,7 @@ impl Row {
             let first_cell_attrs = first_cell.attrs();
             if &prev_attrs != first_cell_attrs {
                 first_cell_attrs
-                    .write_escape_code_diff(contents, &prev_attrs);
+                    .write_escape_code_diff(contents, &prev_attrs, links);
                 prev_attrs = *first_cell_attrs;
             }
             let mut cell_contents = prev_first_cell.contents();
@@ -373,7 +375,7 @@ impl Row {
                     }
                     prev_pos = new_pos;
                     if &prev_attrs != attrs {
-                        attrs.write_escape_code_diff(contents, &prev_attrs);
+                        attrs.write_escape_code_diff(contents, &prev_attrs, links);
                         prev_attrs = *attrs;
                     }
                     crate::term::EraseChar::new(pos.col - prev_col)
@@ -399,7 +401,7 @@ impl Row {
                     }
 
                     if &prev_attrs != attrs {
-                        attrs.write_escape_code_diff(contents, &prev_attrs);
+                        attrs.write_escape_code_diff(contents, &prev_attrs, links);
                         prev_attrs = *attrs;
                     }
 
@@ -428,7 +430,7 @@ impl Row {
             }
             prev_pos = new_pos;
             if &prev_attrs != attrs {
-                attrs.write_escape_code_diff(contents, &prev_attrs);
+                attrs.write_escape_code_diff(contents, &prev_attrs, links);
                 prev_attrs = *attrs;
             }
             crate::term::ClearRowForward.write_buf(contents);
@@ -464,7 +466,7 @@ impl Row {
             if end_cell.has_contents() {
                 let attrs = end_cell.attrs();
                 if &prev_attrs != attrs {
-                    attrs.write_escape_code_diff(contents, &prev_attrs);
+                    attrs.write_escape_code_diff(contents, &prev_attrs, links);
                     prev_attrs = *attrs;
                 }
                 contents.extend(end_cell.contents().as_bytes());

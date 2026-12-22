@@ -153,6 +153,64 @@ fn stock_1_4_0_public_session_preserves_printable_unicode() {
 
 #[test]
 #[ignore = "requires a locally installed stock mosh-server 1.4.0"]
+fn a_newer_server_passes_links_on() {
+    assert_stock_1_4_0("mosh-server");
+    let version = Command::new("mosh-server")
+        .arg("--version")
+        .output()
+        .unwrap();
+    // Built from a commit after the release, which added links.
+    if !version
+        .stdout
+        .windows(11)
+        .any(|part| part == b"mosh-1.4.0-")
+    {
+        eprintln!("skipped: mosh-server 1.4.0 has no links");
+        return;
+    }
+    let (bootstrap, mut server) = start_stock_server("60800:60819");
+
+    stock_runtime().block_on(async {
+        let (mut session, session_task) = Session::connect(bootstrap, 80, 24)
+            .await
+            .expect("public Session setup failed");
+        let task = tokio::spawn(session_task.run());
+        let mut projection = vt100::Parser::new(24, 80, 0);
+
+        wait_for_public_screen(&mut session, &mut projection, "MOSH_SESSION> ").await;
+        session
+            .send_input(
+                b"printf 'see \\033]8;;https://example.org/a;b\\033\\\\THE LINK\\033]8;;\\033\\\\ end\\n'\n"
+                    .to_vec(),
+            )
+            .await
+            .expect("Session command queue closed before the link");
+        wait_for_public_screen(&mut session, &mut projection, "see THE LINK end").await;
+        let screen = projection.screen();
+        let row = (0..24)
+            .find(|row| screen.contents_between(*row, 0, *row, 80).starts_with("see THE LINK"))
+            .unwrap();
+        let link = |column| screen.links().uri(screen.cell(row, column).unwrap().attrs().link);
+        assert_eq!(link(3), None);
+        for column in 4..12 {
+            assert_eq!(link(column), Some("https://example.org/a;b"), "at {column}");
+        }
+        assert_eq!(link(12), None);
+
+        session.cancel();
+        let exit = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("cancelled public stock Session did not stop")
+            .unwrap()
+            .expect("public stock Session failed");
+        assert_eq!(exit, SessionExit::Cancelled);
+    });
+
+    assert!(server.terminate(), "stock server fixture did not clean up");
+}
+
+#[test]
+#[ignore = "requires a locally installed stock mosh-server 1.4.0"]
 fn stock_1_4_0_public_session_preserves_server_width_characters() {
     assert_stock_1_4_0("mosh-server");
     let (bootstrap, mut server) = start_stock_server("60700:60719");

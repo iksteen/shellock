@@ -27,6 +27,8 @@ mod cell;
 #[rustfmt::skip]
 #[path = "vt100/grid.rs"]
 mod grid;
+#[path = "vt100/links.rs"]
+mod links;
 #[allow(dead_code)]
 #[rustfmt::skip]
 #[path = "vt100/parser.rs"]

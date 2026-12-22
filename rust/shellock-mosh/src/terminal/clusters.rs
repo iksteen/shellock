@@ -7,6 +7,7 @@
 //! even scrolls the whole screen, when the last character no longer fits.
 
 use crate::attrs::Attrs;
+use crate::links::{Hyperlink, Links};
 use crate::term::{BufWrite as _, ClearAttrs, MoveTo};
 
 const JOINER: char = '\u{200d}';
@@ -65,10 +66,12 @@ impl Layers {
     fn paint_if(&self, wanted: impl Fn(&Cluster) -> bool) -> Vec<u8> {
         let mut output = Vec::new();
         let (_, columns) = self.text.size();
+        let links = self.text.links();
         for cluster in self.clusters.iter().filter(|cluster| wanted(cluster)) {
-            cluster.paint(columns, &mut output);
+            cluster.paint(columns, links, &mut output);
         }
         if !output.is_empty() {
+            Hyperlink("").write_buf(&mut output);
             ClearAttrs.write_buf(&mut output);
             output.extend(self.text.cursor_state_formatted());
             output.extend(self.text.attributes_formatted());
@@ -112,27 +115,28 @@ pub(super) fn difference(previous: &vt100::Screen, current: &vt100::Screen) -> V
 }
 
 impl Cluster {
-    fn paint(&self, columns: u16, output: &mut Vec<u8>) {
+    fn paint(&self, columns: u16, links: &Links, output: &mut Vec<u8>) {
         // Must not wrap, wherever the terminal thinks that it ends.
         let at_end = self.column + self.widest >= columns;
         if at_end {
             output.extend(b"\x1b[?7l");
         }
-        write_at(self.row, self.column, &self.text, self.attrs, output);
+        write_at(self.row, self.column, &self.text, self.attrs, links, output);
         if at_end {
             output.extend(b"\x1b[?7h");
         }
         for (column, text, attrs) in &self.next {
-            write_at(self.row, *column, text, *attrs, output);
+            write_at(self.row, *column, text, *attrs, links, output);
         }
     }
 }
 
-fn write_at(row: u16, column: u16, text: &str, attrs: Attrs, output: &mut Vec<u8>) {
+fn write_at(row: u16, column: u16, text: &str, attrs: Attrs, links: &Links, output: &mut Vec<u8>) {
     // The position is absolute, and also keeps the text from joining what was painted before it.
     MoveTo::new(crate::grid::Pos { row, col: column }).write_buf(output);
+    Hyperlink("").write_buf(output);
     ClearAttrs.write_buf(output);
-    attrs.write_escape_code_diff(output, &Attrs::default());
+    attrs.write_escape_code_diff(output, &Attrs::default(), links);
     output.extend(text.as_bytes());
 }
 
@@ -318,6 +322,9 @@ mod tests {
         width_of: fn(&str) -> usize,
         joins: bool,
         scrolled: bool,
+        /// As the app's terminal knows them: from where a link starts to where it ends.
+        links: Vec<Vec<Option<String>>>,
+        link: Option<(String, usize, usize)>,
     }
 
     /// Stands for the second half of a wide character.
@@ -335,6 +342,34 @@ mod tests {
                 width_of,
                 joins: true,
                 scrolled: false,
+                links: vec![vec![None; columns]; rows],
+                link: None,
+            }
+        }
+
+        /// Where the app's terminal says that the cursor is, for links: behind the last column, if
+        /// the next character wraps.
+        fn link_column(&self) -> usize {
+            if self.wrap_pending {
+                self.columns()
+            } else {
+                self.column
+            }
+        }
+
+        /// Gives the cells from the start of the link to the cursor its address.
+        fn end_link(&mut self) {
+            let Some((uri, row, column)) = self.link.take() else {
+                return;
+            };
+            let columns = self.columns();
+            let cursor = self.link_column();
+            for at in row..=self.row {
+                let start = if at == row { column } else { 0 };
+                let end = if at == self.row { cursor } else { columns };
+                for cell in self.links[at].iter_mut().take(end).skip(start) {
+                    *cell = Some(uri.clone());
+                }
             }
         }
 
@@ -351,12 +386,17 @@ mod tests {
                 self.scrolled = true;
                 self.cells.remove(0);
                 self.cells.push(vec![String::new(); self.columns()]);
+                self.links.remove(0);
+                self.links.push(vec![None; self.columns()]);
             } else {
                 self.row += 1;
             }
         }
 
         fn erase(&mut self, start: usize, end: usize) {
+            for link in self.links[self.row].iter_mut().take(end).skip(start) {
+                *link = None;
+            }
             let row = &mut self.cells[self.row];
             for column in start..end.min(row.len()) {
                 if row[column] == COVERED {
@@ -431,6 +471,16 @@ mod tests {
             self.last = None;
         }
 
+        fn osc_dispatch(&mut self, params: &[&[u8]], _: bool) {
+            if let [b"8", _, uri @ ..] = params {
+                self.end_link();
+                let uri = String::from_utf8(uri.join(&b";"[..])).unwrap();
+                if !uri.is_empty() {
+                    self.link = Some((uri, self.row, self.link_column()));
+                }
+            }
+        }
+
         fn csi_dispatch(&mut self, params: &vte::Params, prefix: &[u8], _: bool, action: char) {
             self.last = None;
             let params: Vec<usize> = params.iter().map(|param| usize::from(param[0])).collect();
@@ -450,6 +500,7 @@ mod tests {
                 'J' => {
                     let columns = self.columns();
                     self.cells.fill(vec![String::new(); columns]);
+                    self.links.fill(vec![None; columns]);
                 }
                 'h' | 'l' if prefix == b"?" && params == [7] => self.wraps = action == 'h',
                 'h' | 'l' | 'm' => {}
@@ -498,6 +549,15 @@ mod tests {
                     && (cluster.column..cluster.column + cluster.width).contains(&column)
             };
             let cell = screen.cell(row, column).unwrap();
+            let link = screen.links().uri(cell.attrs().link);
+            let shown_link = terminal.links[usize::from(row)][usize::from(column)].as_deref();
+            let in_cluster = clusters.iter().any(|cluster| is_in(&cluster));
+            // A wide character of a link that does not fit wraps, and the link then also covers
+            // the last cell of the row, which it went past.
+            let passed = column + 1 == columns && screen.row_wrapped(row);
+            if !in_cluster && !cell.is_wide_continuation() && !passed {
+                assert_eq!(shown_link, link, "link at {row}, {column}");
+            }
             if let Some(cluster) = clusters.iter().find(is_in) {
                 // Without room for it, the character after it may win.
                 let has_room = cluster.width > 1 || column + 1 == columns;
@@ -604,6 +664,7 @@ mod tests {
                         "a", "b", " ", "\u{2502}", "\u{4e2d}", "\u{2733}", "\u{26a0}\u{fe0f}",
                         "\u{1f1f3}", "\u{1f44d}", "\u{1f3fd}", "\u{1f468}\u{200d}", "e\u{301}",
                         "\x1b[K", "\x1b[31m", "\x1b[m", "\x1b[4m",
+                        "\x1b]8;;https://a\x1b\\", "\x1b]8;id=b;https://b;c\x07", "\x1b]8;;\x1b\\",
                     ]), 0..12)),
                     0..4,
                 ),

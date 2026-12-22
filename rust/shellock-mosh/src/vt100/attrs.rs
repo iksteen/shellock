@@ -28,9 +28,16 @@ pub struct Attrs {
     pub fgcolor: Color,
     pub bgcolor: Color,
     pub mode: u8,
+    /// An OSC 8 link of the screen's [`crate::links::Links`], or 0.
+    #[serde(skip)]
+    pub link: u32,
 }
 
 impl Attrs {
+    pub fn without_link(self) -> Self {
+        Self { link: 0, ..self }
+    }
+
     pub fn bold(&self) -> bool {
         self.mode & TEXT_MODE_BOLD != 0
     }
@@ -121,7 +128,16 @@ impl Attrs {
         &self,
         contents: &mut Vec<u8>,
         other: &Self,
+        links: &crate::links::Links,
     ) {
+        if self.link != other.link {
+            links.write(self.link, contents);
+        }
+        let (this, other) = (self.without_link(), other.without_link());
+        this.write_sgr_diff(contents, &other);
+    }
+
+    fn write_sgr_diff(&self, contents: &mut Vec<u8>, other: &Self) {
         if self != other && self == &Self::default() {
             crate::term::ClearAttrs.write_buf(contents);
             return;

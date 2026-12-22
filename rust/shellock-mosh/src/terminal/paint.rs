@@ -22,7 +22,7 @@ impl TerminalPainter {
         if let Some(layers) = &layers {
             output.extend(layers.paint());
         }
-        bounded(output)
+        finished(&output)
     }
 
     pub(crate) fn incremental(
@@ -32,13 +32,98 @@ impl TerminalPainter {
         if previous.screen().size() != current.screen().size() {
             return Self::full(current);
         }
-        bounded(clusters::difference(previous.screen(), current.screen()))
+        finished(&clusters::difference(previous.screen(), current.screen()))
     }
 }
 
 /// Passes on what a remote program asked to copy. Only of base64 characters, see `vt100`.
 pub(crate) fn copy_request(data: &[u8]) -> Vec<u8> {
     [b"\x1b]52;c;", data, b"\x07"].concat()
+}
+
+fn finished(output: &[u8]) -> Result<Vec<u8>, PaintError> {
+    let linked = links_in_runs(output, true);
+    if linked.len() <= MAX_OUTPUT_CHUNK_BYTES {
+        return Ok(linked);
+    }
+    // A program can make many short links.
+    bounded(links_in_runs(output, false))
+}
+
+/// Keeps every link to one run of text, which the cursor goes through without moving elsewhere:
+/// a terminal that only knows where a link starts and where it ends needs that. Ends the link
+/// before anything that is not text, and starts it again before the text that follows. Leaves out
+/// all links if `keep` is false.
+fn links_in_runs(output: &[u8], keep: bool) -> Vec<u8> {
+    const END: &[u8] = b"\x1b]8;;\x1b\\";
+    let mut result = Vec::with_capacity(output.len());
+    // The address of the link that text has, and whether the terminal has it now.
+    let mut link: Option<&[u8]> = None;
+    let mut shown = false;
+    let mut start = 0;
+    while start < output.len() {
+        let end = sequence_end(output, start);
+        if end == start {
+            if let Some(uri) = link.filter(|_| keep && !shown) {
+                result.extend_from_slice(b"\x1b]8;;");
+                result.extend_from_slice(uri);
+                result.extend_from_slice(b"\x1b\\");
+                shown = true;
+            }
+            result.push(output[start]);
+            start += 1;
+            continue;
+        }
+        let sequence = &output[start..end];
+        if shown {
+            result.extend_from_slice(END);
+            shown = false;
+        }
+        match hyperlink(sequence) {
+            Some(uri) => link = Some(uri).filter(|uri| !uri.is_empty()),
+            None => result.extend_from_slice(sequence),
+        }
+        start = end;
+    }
+    if shown {
+        result.extend_from_slice(END);
+    }
+    result
+}
+
+/// Where the control sequence or character at `start` ends, or `start` if it is text.
+fn sequence_end(output: &[u8], start: usize) -> usize {
+    let find = |from: usize, ends: &dyn Fn(usize) -> Option<usize>| {
+        (from..output.len()).find_map(ends).unwrap_or(output.len())
+    };
+    match output[start] {
+        0x1b => match output.get(start + 1) {
+            Some(b'[') => find(start + 2, &|at| {
+                (0x40..=0x7e).contains(&output[at]).then_some(at + 1)
+            }),
+            Some(b']' | b'P' | b'_' | b'^' | b'X') => find(start + 2, &|at| match output[at] {
+                0x07 => Some(at + 1),
+                0x1b if output.get(at + 1) == Some(&b'\\') => Some(at + 2),
+                _ => None,
+            }),
+            Some(_) => find(start + 1, &|at| {
+                (!(0x20..=0x2f).contains(&output[at])).then_some(at + 1)
+            }),
+            None => start + 1,
+        },
+        0x00..=0x1f | 0x7f => start + 1,
+        _ => start,
+    }
+}
+
+/// The address of an OSC 8 link, which is empty at its end.
+fn hyperlink(sequence: &[u8]) -> Option<&[u8]> {
+    let rest = sequence.strip_prefix(b"\x1b]8;")?;
+    let rest = rest
+        .strip_suffix(b"\x1b\\")
+        .or_else(|| rest.strip_suffix(b"\x07"))?;
+    let (_parameters, uri) = rest.split_at(rest.iter().position(|byte| *byte == b';')?);
+    Some(&uri[1..])
 }
 
 fn bounded(output: Vec<u8>) -> Result<Vec<u8>, PaintError> {
@@ -275,5 +360,59 @@ mod tests {
             bounded(vec![0; MAX_OUTPUT_CHUNK_BYTES + 1]),
             Err(PaintError::OutputTooLarge)
         );
+    }
+
+    #[test]
+    fn links_end_before_the_cursor_moves_and_start_again_after() {
+        let output = b"\x1b]8;;https://a\x1b\\ab\x1b[3;1Hc\x1b]8;;\x1b\\\x1b[Kd";
+        assert_eq!(
+            links_in_runs(output, true),
+            b"\x1b]8;;https://a\x1b\\ab\x1b]8;;\x1b\\\x1b[3;1H\x1b]8;;https://a\x1b\\c\x1b]8;;\x1b\\\x1b[Kd"
+        );
+        assert_eq!(links_in_runs(output, false), b"ab\x1b[3;1Hc\x1b[Kd");
+        // Ends with the output, and needs text to start.
+        assert_eq!(
+            links_in_runs(b"\x1b]8;;https://a\x1b\\x", true),
+            b"\x1b]8;;https://a\x1b\\x\x1b]8;;\x1b\\"
+        );
+        assert_eq!(
+            links_in_runs(b"\x1b]8;;https://a\x1b\\\x1b[H", true),
+            b"\x1b[H"
+        );
+    }
+
+    #[test]
+    fn too_many_links_are_left_out() {
+        // One link, which starts again after every move.
+        let mut output = format!("\x1b]8;;https://x/{}\x1b\\", "a".repeat(2000)).into_bytes();
+        output.extend(b"x\x1b[C".repeat(MAX_OUTPUT_CHUNK_BYTES / 1000));
+        let painted = finished(&output).unwrap();
+        assert!(painted.len() <= MAX_OUTPUT_CHUNK_BYTES);
+        assert!(!painted.windows(4).any(|bytes| bytes == b"\x1b]8;"));
+        assert!(painted.starts_with(b"x\x1b[Cx"));
+    }
+
+    #[test]
+    fn a_link_reaches_the_terminal_in_both_kinds_of_painting() {
+        let start = TerminalState::new(20, 3).unwrap();
+        let state = apply(&start, b"a\x1b]8;;https://x\x1b\\link\x1b]8;;\x1b\\");
+        for output in [
+            TerminalPainter::full(&state).unwrap(),
+            TerminalPainter::incremental(&start, &state).unwrap(),
+        ] {
+            let mut projection = vt100::Parser::new(3, 20, 0);
+            projection.process(&output);
+            let screen = projection.screen();
+            let link = |column| {
+                screen
+                    .links()
+                    .uri(screen.cell(0, column).unwrap().attrs().link)
+            };
+            assert_eq!(screen.contents(), "alink");
+            assert_eq!(
+                (link(0), link(1), link(4), link(5)),
+                (None, Some("https://x"), Some("https://x"), None)
+            );
+        }
     }
 }

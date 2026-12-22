@@ -8,7 +8,7 @@ checksum `054ff75fb8fa83e609e685106df4faeffdf3a735d3c74ebce97ec557d5d36fd9`.
 The original crate-level `lib.rs` and manifest are omitted because these modules
 are compiled privately within `mosh-client`, not as another package.
 
-The imported modules have local changes in seven files. In `perform.rs`, U+FFFD
+The imported modules have local changes in eight files, and `links.rs` is new. In `perform.rs`, U+FFFD
 passes to `Screen::text` while C1 characters retain the original unhandled
 callback path. OSC 0/1/2 title fields are rejoined with semicolons before the
 existing callbacks; malformed OSC 52 still follows its rejection path. In
@@ -22,6 +22,12 @@ In `row.rs`, the difference of a wrapped row no longer writes spaces over the
 unchanged start of the row, and resizing drops half of a wide character.
 `grid.rs` and `screen.rs` have methods to fit the screen to a terminal of
 another size, and to fill cells.
+OSC 8 links: `perform.rs` passes them to `Screen::set_link`, `attrs.rs` gives
+each cell a link number, and `links.rs` keeps their addresses in a small table
+that the screen and its copies share. Erasing a cell removes its link. The
+formatted and difference output of `screen.rs`, `grid.rs` and `row.rs` writes
+the links, and always ends with no link open. Links are not saved with the
+rest of the state, which keeps the saved format as it was.
 The root crate supplies the original module names and internal reexports; its
 Rustfmt skips these files to keep the imported source easy to compare.
 

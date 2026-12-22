@@ -62,6 +62,10 @@ pub struct Screen {
     modes: u8,
     mouse_protocol_mode: MouseProtocolMode,
     mouse_protocol_encoding: MouseProtocolEncoding,
+
+    /// Not saved, as earlier saved screens have no links.
+    #[serde(skip)]
+    links: crate::links::Links,
 }
 
 impl Screen {
@@ -81,7 +85,28 @@ impl Screen {
             modes: 0,
             mouse_protocol_mode: MouseProtocolMode::default(),
             mouse_protocol_encoding: MouseProtocolEncoding::default(),
+
+            links: crate::links::Links::default(),
         }
+    }
+
+    pub(crate) fn links(&self) -> &crate::links::Links {
+        &self.links
+    }
+
+    /// Starts a link to `uri` for the text that follows, or ends a link if
+    /// it is empty.
+    pub(crate) fn set_link(&mut self, uri: &str) {
+        let (grid, alternate_grid) = (&self.grid, &self.alternate_grid);
+        let (attrs, saved_attrs) = (self.attrs, self.saved_attrs);
+        self.attrs.link = self.links.intern(uri, || {
+            grid.visible_rows()
+                .chain(alternate_grid.visible_rows())
+                .flat_map(crate::row::Row::cells)
+                .map(|cell| cell.attrs().link)
+                .chain([attrs.link, saved_attrs.link])
+                .collect()
+        });
     }
 
     /// Resizes the terminal.
@@ -307,8 +332,14 @@ impl Screen {
     fn write_contents_formatted(&self, contents: &mut Vec<u8>) {
         crate::term::ReverseVideo::new(self.reverse_video()).write_buf(contents);
         crate::term::HideCursor::new(self.hide_cursor()).write_buf(contents);
-        let prev_attrs = self.grid().write_contents_formatted(contents);
-        self.attrs.write_escape_code_diff(contents, &prev_attrs);
+        let prev_attrs =
+            self.grid().write_contents_formatted(contents, &self.links);
+        // A link ends with the output, so that the next one need not know of it.
+        self.attrs.without_link().write_escape_code_diff(
+            contents,
+            &prev_attrs,
+            &self.links,
+        );
     }
 
     /// Returns the formatted visible contents of the terminal by row,
@@ -342,6 +373,7 @@ impl Screen {
                 wrapping,
                 None,
                 None,
+                &self.links,
             );
             if start == 0 && width == self.grid.size().cols {
                 wrapping = row.wrapped();
@@ -379,9 +411,14 @@ impl Screen {
         let prev_attrs = self.grid().write_contents_diff(
             contents,
             prev.grid(),
-            prev.attrs,
+            prev.attrs.without_link(),
+            &self.links,
         );
-        self.attrs.write_escape_code_diff(contents, &prev_attrs);
+        self.attrs.without_link().write_escape_code_diff(
+            contents,
+            &prev_attrs,
+            &self.links,
+        );
     }
 
     /// Returns a sequence of terminal byte streams sufficient to turn the
@@ -419,6 +456,7 @@ impl Screen {
                     false,
                     crate::grid::Pos { row: i, col: start },
                     crate::attrs::Attrs::default(),
+                    &self.links,
                 );
                 contents
             })
@@ -533,9 +571,10 @@ impl Screen {
 
     fn write_attributes_formatted(&self, contents: &mut Vec<u8>) {
         crate::term::ClearAttrs.write_buf(contents);
-        self.attrs.write_escape_code_diff(
+        self.attrs.without_link().write_escape_code_diff(
             contents,
             &crate::attrs::Attrs::default(),
+            &self.links,
         );
     }
 
@@ -575,7 +614,7 @@ impl Screen {
     fn write_cursor_state_formatted(&self, contents: &mut Vec<u8>) {
         crate::term::HideCursor::new(self.hide_cursor()).write_buf(contents);
         self.grid()
-            .write_cursor_position_formatted(contents, None, None);
+            .write_cursor_position_formatted(contents, None, None, &self.links);
 
         // we don't just call write_attributes_formatted here, because that
         // would still be confusing - consider the case where the user sets

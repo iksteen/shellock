@@ -622,4 +622,63 @@ mod tests {
             );
         }
     }
+
+    fn link_at(state: &TerminalState, row: u16, column: u16) -> Option<&str> {
+        let cell = state.screen.cell(row, column).unwrap();
+        state.screen.links().uri(cell.attrs().link)
+    }
+
+    #[test]
+    fn keeps_the_links_of_text() {
+        let state = TerminalState::new(20, 2)
+            .unwrap()
+            .with_test_output(b"a\x1b]8;id=1;https://x.org/a;b\x1b\\link\x1b]8;;\x07z");
+        assert_eq!(state.screen.contents(), "alinkz");
+        assert_eq!(link_at(&state, 0, 0), None);
+        for column in 1..5 {
+            assert_eq!(link_at(&state, 0, column), Some("https://x.org/a;b"));
+        }
+        assert_eq!(link_at(&state, 0, 5), None);
+
+        // Erasing keeps colors, but not the link.
+        let erased = state.with_test_output(b"\x1b]8;;https://y\x1b\\\x1b[1;3H\x1b[K");
+        assert_eq!(link_at(&erased, 0, 1), Some("https://x.org/a;b"));
+        assert_eq!(link_at(&erased, 0, 2), None);
+        let printed = erased.with_test_output(b"q");
+        assert_eq!(link_at(&printed, 0, 2), Some("https://y"));
+    }
+
+    #[test]
+    fn refuses_odd_links_and_keeps_the_table_small() {
+        let long = format!("https://x/{}", "a".repeat(vt100::links::MAX_URI_BYTES));
+        for uri in [long.as_str(), "https://x/\u{85}", "https://x/\u{7f}"] {
+            let output = format!("\x1b]8;;{uri}\x1b\\a");
+            let state = TerminalState::new(20, 2)
+                .unwrap()
+                .with_test_output(output.as_bytes());
+            assert_eq!(state.screen.contents(), "a");
+            assert_eq!(link_at(&state, 0, 0), None);
+        }
+
+        // Links that no cell has any more make room for new ones.
+        let mut state = TerminalState::new(20, 2).unwrap();
+        for number in 0..1000 {
+            let output = format!("\x1b[H\x1b]8;;https://x/{number}\x1b\\a");
+            state = state.with_test_output(output.as_bytes());
+            let expected = format!("https://x/{number}");
+            assert_eq!(link_at(&state, 0, 0), Some(expected.as_str()));
+        }
+    }
+
+    #[test]
+    fn saved_states_stay_the_same_with_links() {
+        let plain = TerminalState::new(20, 2).unwrap().with_test_output(b"abc");
+        let linked = TerminalState::new(20, 2)
+            .unwrap()
+            .with_test_output(b"a\x1b]8;;https://x\x1b\\bc");
+        assert_eq!(
+            postcard::to_stdvec(&plain).unwrap(),
+            postcard::to_stdvec(&linked).unwrap()
+        );
+    }
 }

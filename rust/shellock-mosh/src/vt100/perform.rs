@@ -212,6 +212,13 @@ impl<CB: crate::callbacks::Callbacks> vte::Perform for WrappedScreen<CB> {
                 let title = parts.join(&b";"[..]);
                 self.callbacks.set_window_title(&mut self.screen, &title);
             }
+            [b"8", _params, uri @ ..] => {
+                // An address can have semicolons.
+                let uri = uri.join(&b";"[..]);
+                if let Ok(uri) = std::str::from_utf8(&uri) {
+                    self.screen.set_link(uri);
+                }
+            }
             [b"52", ty, data] => {
                 match (
                     ty.iter().all(|c| CLIPBOARD_SELECTOR.contains(c)),

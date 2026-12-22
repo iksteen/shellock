@@ -46,6 +46,18 @@ data class TerminalUrl(
     val source: TerminalUrlSource,
 )
 
+/**
+ * A link that was tapped.
+ *
+ * @property url Where the link leads.
+ * @property text For an OSC 8 link, the text that it covers, which the program chose apart from
+ * the address. Null for a plain-text URL, which shows its own address.
+ */
+data class TerminalLink(
+    val url: String,
+    val text: String?,
+)
+
 sealed class TerminalUrlSource {
     data object Osc8 : TerminalUrlSource()
 

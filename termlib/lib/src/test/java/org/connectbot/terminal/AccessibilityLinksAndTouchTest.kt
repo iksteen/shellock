@@ -35,6 +35,7 @@ class AccessibilityLinksAndTouchTest {
     private lateinit var review: TerminalReviewSession
     private lateinit var view: TerminalAccessibilityView
     private val opened = mutableListOf<String>()
+    private val texts = mutableListOf<String?>()
 
     private fun install(vararg lines: TerminalLine, history: List<TerminalLine> = emptyList(), cols: Int = 40) {
         snapshot = accessibilitySnapshot(0, lines.size).copy(lines = lines.toList(), scrollback = history, cols = cols)
@@ -43,7 +44,7 @@ class AccessibilityLinksAndTouchTest {
             measure(View.MeasureSpec.makeMeasureSpec(200, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(60, View.MeasureSpec.EXACTLY))
             layout(0, 0, 200, 60)
             update(snapshot, 0, 10f, 20f)
-            onLink = { opened.add(it) }
+            onLink = { opened.add(it.url); texts.add(it.text) }
         }
         shadowOf(context.getSystemService(AccessibilityManager::class.java)).apply {
             setEnabled(true)
@@ -139,6 +140,8 @@ class AccessibilityLinksAndTouchTest {
         assertEquals(ReviewPosition(0, 5), review.document!!.selection.active)
         assertTrue(key(KeyEvent.KEYCODE_ENTER, KeyEvent.META_CTRL_ON))
         assertEquals(listOf("https://two.example"), opened)
+        // So that the app can tell when the text says something else.
+        assertEquals(listOf("two"), texts)
         view.focusRow(0, 0)
         assertFalse(view.reviewAction(R.id.terminal_a11y_previous_link))
         view.focusRow(8, 14)

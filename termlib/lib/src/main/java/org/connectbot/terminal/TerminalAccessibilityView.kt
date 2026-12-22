@@ -112,7 +112,7 @@ internal class TerminalAccessibilityView(context: Context, val review: TerminalR
     var onSearch: () -> Unit = {}
     var onCompose: (() -> Unit)? = null
     var onMessage: (String) -> Unit = {}
-    var onLink: (String) -> Unit = {}
+    var onLink: (TerminalLink) -> Unit = {}
 
     // Renderer's mapping handles bidi and shaped cell positions for horizontal reveal.
     var visualColumn: (Int, Int) -> Int = { _, column -> column }
@@ -593,7 +593,7 @@ internal class TerminalAccessibilityView(context: Context, val review: TerminalR
                             object : URLSpan(link.url) {
                                 override fun onClick(widget: View) {
                                     ensureDocumentGeneration()
-                                    if (generation === linkGeneration) onLink(link.url)
+                                    if (generation === linkGeneration) onLink(link.tapped)
                                 }
                             },
                             range.start,
@@ -610,7 +610,7 @@ internal class TerminalAccessibilityView(context: Context, val review: TerminalR
 
     private fun openLink(): Boolean {
         val link = currentLink() ?: return false
-        onLink(link.url)
+        onLink(link.tapped)
         return true
     }
 

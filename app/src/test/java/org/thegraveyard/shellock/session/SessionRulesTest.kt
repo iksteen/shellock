@@ -9,7 +9,7 @@ import org.thegraveyard.shellock.data.Snippet
 import org.thegraveyard.shellock.data.Settings
 import org.thegraveyard.shellock.data.SshKey
 import org.thegraveyard.shellock.ui.nextOpen
-import org.thegraveyard.shellock.ui.webLink
+import org.thegraveyard.shellock.ui.checkLink
 import org.thegraveyard.shellock.core.HostKey
 import java.net.InetAddress
 import org.junit.Assert.assertEquals
@@ -124,10 +124,49 @@ class SessionRulesTest {
 
     @Test
     fun onlyWebLinksOpen() {
-        assertEquals("https://a.org/x?y=1:2", webLink("https://a.org/x?y=1:2"))
-        assertEquals("https://a.org/b", webLink("a.org/b"))
-        listOf("tel:112", "intent://x#Intent;end", "javascript:alert(1)", "file:///etc/hosts", "https://a.org/\u0007", "app:x/y")
-            .forEach { assertNull(it, webLink(it)) }
+        assertEquals("https://a.org/x?y=1:2", checkLink("https://a.org/x?y=1:2").opens)
+        assertEquals("https://a.org/b", checkLink("a.org/b").opens)
+        assertEquals("a.org", checkLink("HTTPS://A.org./b").host)
+        listOf(
+            "tel:112", "intent://x#Intent;end", "javascript:alert(1)", "file:///etc/hosts", "https://a.org/\u0007",
+            "app:x/y", "https://a.org/x y", "https://a.org/\u202egpj.exe", "https://a\u200b.org", "https:///x",
+            "https://goo%67le.com/", "https://a.org/" + "x".repeat(9000),
+        ).forEach {
+            val check = checkLink(it)
+            assertNull(it, check.opens)
+            assertTrue(it, check.refusal != null)
+        }
+    }
+
+    @Test
+    fun aFileLinkSaysWhichComputerItIsOn() {
+        val check = checkLink("file://build-box/home/me/notes.txt", "notes.txt")
+        assertEquals("build-box", check.host)
+        assertTrue(check.refusal!!.contains("the computer build-box"))
+        assertTrue(checkLink("file:///etc/hosts").refusal!!.contains("the remote computer"))
+    }
+
+    @Test
+    fun linksThatLookLikeOtherSitesAreFlagged() {
+        fun warnings(target: String, text: String? = null) = checkLink(target, text).warnings
+        assertEquals(emptyList<String>(), warnings("https://docs.github.com/x", "github.com"))
+        assertEquals(emptyList<String>(), warnings("https://www.a.org/x", "https://a.org/x"))
+        assertEquals(emptyList<String>(), warnings("https://a.org/x", "the manual"))
+        assertTrue(warnings("https://evil.example/x", "https://bank.example/login").single().contains("shows bank.example"))
+        assertTrue(warnings("https://evil.example/", "Bank.example").single().contains("leads to evil.example"))
+        // Before the @ is only a user name, and a backslash ends the host, as in a browser.
+        assertTrue(warnings("https://bank.example@evil.example/").single().contains("user name"))
+        assertEquals("evil.example", checkLink("https://evil.example\\@bank.example/").host)
+        val lookalike = checkLink("https://аpple.com/")
+        assertEquals("xn--pple-43d.com", lookalike.host)
+        assertTrue(lookalike.warnings.single().contains("outside the Latin alphabet"))
+        assertTrue(checkLink("https://xn--pple-43d.com/").warnings.single().contains("аpple.com"))
+        assertTrue(warnings("https://192.168.1.1:8080/").single().contains("numeric"))
+        assertTrue(warnings("https://[::1]/").single().contains("numeric"))
+        assertTrue(warnings("http://a.org/").single().contains("not encrypted"))
+        // The text is shown only when it says something other than the address.
+        assertNull(checkLink("https://a.org/", "https://a.org/").text)
+        assertEquals("the manual", checkLink("https://a.org/", "the manual").text)
     }
 
     @Test

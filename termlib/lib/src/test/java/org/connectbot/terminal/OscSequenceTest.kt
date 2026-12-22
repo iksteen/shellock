@@ -205,6 +205,18 @@ class OscSequenceTest {
     }
 
     @Test
+    fun theTextOfALinkFollowsItOverRows() = runBlocking {
+        val emulator = TerminalEmulatorFactory.create(initialRows = 4, initialCols = 10)
+        emulator.writeInput("1234567\u001B]8;;https://a\u001B\\abc.example\u001B]8;;\u001B\\ \u001B]8;;https://b\u001B\\z\u001B]8;;\u001B\\".toByteArray())
+        val state = TerminalScreenState(getSnapshot(emulator as TerminalEmulatorImpl))
+        assertEquals("abc.example", state.hyperlinkTextAt(0, 8))
+        assertEquals("abc.example", state.hyperlinkTextAt(1, 2))
+        assertEquals("z", state.hyperlinkTextAt(1, 9))
+        assertNull(state.hyperlinkTextAt(1, 8))
+        assertNull(state.hyperlinkTextAt(0, 0))
+    }
+
+    @Test
     fun testOsc8HyperlinkWithId() = runBlocking {
         val emulator = TerminalEmulatorFactory.create(
             initialRows = 24,

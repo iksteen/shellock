@@ -24,4 +24,7 @@
   - `OscParser.kt`: a link that wraps covers the rows it wraps over, not only the row where it ends.
   - `libvterm` (`vterm.h`, `state.c`: `vterm_state_get_phantom`) and `Terminal.cpp`: a link that ends or starts on
     the last column of a row covers that column, or starts on the next row.
-  - Tests in `OscParserTest.kt` and `OscSequenceTest.kt`.
+  - `Terminal.kt`, `TerminalScreenState.kt`, `TerminalReviewLinks.kt`, `TerminalAccessibilityView.kt`:
+    `onLinkClick` also gives the text of a link, so that the app can show when it says something else than where it
+    leads. Also with a screen reader.
+  - Tests in `OscParserTest.kt`, `OscSequenceTest.kt` and `AccessibilityLinksAndTouchTest.kt`.

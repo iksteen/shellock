@@ -150,7 +150,7 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
     var keyboardSeen by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
-    var link by remember { mutableStateOf<String?>(null) }
+    var link by remember { mutableStateOf<LinkCheck?>(null) }
 
     KeepScreenOn(settings.keepScreenOn && !session.isClosed)
     RemoteCopy(session, mayCopy(session, settings.remoteCopy))
@@ -243,7 +243,7 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
                     }
                 },
                 modifierManager = modifiers,
-                onHyperlinkClick = { link = webLink(it) },
+                onLinkClick = { link = checkLink(it.url, it.text) },
                 onPasteRequest = ::paste,
                 // The remote program would redraw itself for every step of the animation.
                 resizeSuspended = keyboardMoving || connecting && keyboardTarget > 0,
@@ -274,28 +274,18 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
             },
         ) { sheet = false }
     }
-    link?.let { target ->
-        // The text of a link can say something else than where it leads.
-        AlertDialog(
-            onDismissRequest = { link = null },
-            title = { Text("Open this link?") },
-            text = { SelectionContainer { Text(target, fontFamily = FontFamily.Monospace) } },
-            confirmButton = {
-                TextButton({
-                    link = null
-                    runCatching { uris.openUri(target) }
-                }) { Text("Open") }
+    link?.let { check ->
+        LinkDialog(
+            check,
+            onOpen = { address ->
+                link = null
+                runCatching { uris.openUri(address) }
             },
-            dismissButton = {
-                // In a row of their own, as the dialog would reverse them.
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton({ link = null }) { Text("Cancel") }
-                    TextButton({
-                        link = null
-                        context.copy("Link", target)
-                    }) { Text("Copy") }
-                }
+            onCopy = {
+                link = null
+                context.copy("Link", check.target)
             },
+            onDismiss = { link = null },
         )
     }
     if (leaving) {
@@ -338,17 +328,6 @@ private var symbols: Typeface? = null
 private fun symbolTypeface(context: Context) = symbols ?: run {
     val family = SystemFontFamily.Builder(Font.Builder(context.resources, R.font.terminal_symbols).build()).build()
     Typeface.CustomFallbackBuilder(family).setSystemFallback("monospace").build().also { symbols = it }
-}
-
-/** The remote side chooses the target, so nothing that could reach into other apps. */
-internal fun webLink(target: String): String? {
-    val scheme = target.substringBefore("://", "").lowercase()
-    return when {
-        target.any { it.isISOControl() || it.isWhitespace() } -> null
-        scheme == "http" || scheme == "https" -> target
-        scheme.isEmpty() && ':' !in target.substringBefore('/') -> "https://$target"
-        else -> null
-    }
 }
 
 private fun Context.copy(label: String, text: String) {

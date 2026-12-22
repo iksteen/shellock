@@ -60,6 +60,11 @@ working in a real Unix shell from a touch keyboard, without being careless with 
 - **Copying from a server**: programs such as slosh and `tmux` can put text on your clipboard if you
   allow it, for all connections or for some. It is off by default, works only for the terminal on
   screen, and never lets a server read your clipboard. Mosh passes on up to 12 kB at a time.
+- **Links** open after you confirm, also those that programs such as codex add to text (OSC 8).
+  Shellock shows where a link leads first, and warns if its text names another site, if it has a
+  user name in front of the host or letters that imitate others, or if it is not encrypted. It opens
+  only web links: `file://` and other kinds are explained and can be copied. Over mosh, links
+  need a `mosh-server` built after 1.4.0, as 1.4.0 drops them.
 - The **volume keys** change the text size, for all terminals and for good.
 - **Symbols that Android lacks**, such as `⏵`, Powerline separators and legacy computing shapes, come
   from a small built-in font.

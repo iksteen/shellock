@@ -312,6 +312,7 @@ private const val DOUBLE_UNDERLINE_SPACING = 2f
  * @param forcedSize Force terminal to specific dimensions (rows, cols). When set, font size is calculated to fit.
  * @param onSelectionControllerAvailable Optional callback providing access to the SelectionController for controlling selection mode
  * @param onHyperlinkClick Callback when user taps on an OSC8 hyperlink. Receives the URL as parameter.
+ * @param onLinkClick Replaces [onHyperlinkClick] when set, and also receives the text of an OSC 8 link.
  * @param onComposeControllerAvailable Optional callback providing access to the ComposeController for handling IME compose state
  * @param onPasteRequest Optional callback for handling a request to paste content, normally triggered by a context menu action
  * @param rightAltMode How the right-alt key should behave (CharacterModifier vs Meta)
@@ -351,6 +352,7 @@ fun Terminal(
     modifierManager: ModifierManager? = null,
     onSelectionControllerAvailable: ((SelectionController) -> Unit)? = null,
     onHyperlinkClick: (String) -> Unit = {},
+    onLinkClick: ((TerminalLink) -> Unit)? = null,
     onComposeControllerAvailable: ((ComposeController) -> Unit)? = null,
     onPasteRequest: (() -> Unit)? = null,
     rightAltMode: RightAltMode = RightAltMode.CharacterModifier,
@@ -387,6 +389,7 @@ fun Terminal(
         modifierManager = modifierManager,
         onSelectionControllerAvailable = onSelectionControllerAvailable,
         onHyperlinkClick = onHyperlinkClick,
+        onLinkClick = onLinkClick,
         onComposeControllerAvailable = onComposeControllerAvailable,
         onScrollControllerAvailable = null,
         onPasteRequest = onPasteRequest,
@@ -427,6 +430,7 @@ fun Terminal(
     modifierManager: ModifierManager? = null,
     onSelectionControllerAvailable: ((SelectionController) -> Unit)? = null,
     onHyperlinkClick: (String) -> Unit = {},
+    onLinkClick: ((TerminalLink) -> Unit)? = null,
     onComposeControllerAvailable: ((ComposeController) -> Unit)? = null,
     onPasteRequest: (() -> Unit)? = null,
     rightAltMode: RightAltMode = RightAltMode.CharacterModifier,
@@ -456,6 +460,7 @@ fun Terminal(
         modifierManager = modifierManager,
         onSelectionControllerAvailable = onSelectionControllerAvailable,
         onHyperlinkClick = onHyperlinkClick,
+        onLinkClick = onLinkClick,
         onComposeControllerAvailable = onComposeControllerAvailable,
         onPasteRequest = onPasteRequest,
         rightAltMode = rightAltMode,
@@ -495,6 +500,7 @@ internal fun TerminalWithAccessibility(
     forceAccessibilityEnabled: Boolean? = null,
     onSelectionControllerAvailable: ((SelectionController) -> Unit)? = null,
     onHyperlinkClick: (String) -> Unit = {},
+    onLinkClick: ((TerminalLink) -> Unit)? = null,
     onComposeControllerAvailable: ((ComposeController) -> Unit)? = null,
     onScrollControllerAvailable: ((ScrollController) -> Unit)? = null,
     onPasteRequest: (() -> Unit)? = null,
@@ -526,6 +532,7 @@ internal fun TerminalWithAccessibility(
     val currentMouseEnabled by rememberUpdatedState(mouseEnabled)
     val currentOnTerminalTap by rememberUpdatedState(onTerminalTap)
     val currentOnHyperlinkClick by rememberUpdatedState(onHyperlinkClick)
+    val currentOnLinkClick by rememberUpdatedState(onLinkClick)
     val currentOnInterceptKey by rememberUpdatedState(onInterceptKey)
     val currentKeyboardEnabled by rememberUpdatedState(keyboardEnabled)
 
@@ -1234,14 +1241,17 @@ internal fun TerminalWithAccessibility(
                     val touchSlopSquared =
                         viewConfiguration.touchSlop * viewConfiguration.touchSlop
                     var scrollJob: Job? = null
-                    fun linkAt(position: Offset): String? {
+                    fun linkAt(position: Offset): TerminalLink? {
                         val col = (position.x / baseCharWidth).toInt().coerceIn(0, screenState.snapshot.cols - 1)
                         val row = (position.y / baseCharHeight).toInt().coerceIn(0, screenState.snapshot.rows - 1)
-                        return screenState.getHyperlinkUrlAt(
-                            row,
-                            textPaint.logicalColumn(screenState, row, col, baseCharWidth),
-                            terminalEmulator.autoDetectUrls,
-                        )
+                        val column = textPaint.logicalColumn(screenState, row, col, baseCharWidth)
+                        val url = screenState.getHyperlinkUrlAt(row, column, terminalEmulator.autoDetectUrls)
+                            ?: return null
+                        return TerminalLink(url, screenState.hyperlinkTextAt(row, column))
+                    }
+
+                    fun open(link: TerminalLink) {
+                        currentOnLinkClick?.invoke(link) ?: currentOnHyperlinkClick(link.url)
                     }
                     coroutineScope {
                         awaitEachGesture {
@@ -1263,7 +1273,7 @@ internal fun TerminalWithAccessibility(
                                     // A program that uses the mouse rarely does anything with a tap on a link.
                                     touchMouseGesture(
                                         down, reporter,
-                                        onTap = { position -> linkAt(position)?.also(currentOnHyperlinkClick) != null },
+                                        onTap = { position -> linkAt(position)?.also(::open) != null },
                                     ) {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     }
@@ -1778,11 +1788,11 @@ internal fun TerminalWithAccessibility(
                                     if (selectionManager.mode != SelectionMode.NONE) {
                                         selectionManager.clearSelection()
                                     } else {
-                                        val hyperlinkUrl = linkAt(down.position)
+                                        val link = linkAt(down.position)
 
-                                        if (hyperlinkUrl != null) {
+                                        if (link != null) {
                                             // User tapped on a hyperlink
-                                            currentOnHyperlinkClick(hyperlinkUrl)
+                                            open(link)
                                         } else {
                                             // Request focus when terminal is tapped to show keyboard
                                             if (currentKeyboardEnabled) {
@@ -1967,7 +1977,7 @@ internal fun TerminalWithAccessibility(
                         view.onMessage = { accessibilityMessage = TerminalAccessibilityMessage(it) }
                         view.onSearch = { searchRequested = true }
                         view.onCompose = if (keyboardEnabled) openCommandEditor else null
-                        view.onLink = currentOnHyperlinkClick
+                        view.onLink = { link -> currentOnLinkClick?.invoke(link) ?: currentOnHyperlinkClick(link.url) }
                         view.visualColumn = { row, column -> textPaint.visualColumn(if (review.isReviewing) review.screenState else liveScreenState, row, column, baseCharWidth) }
                         view.logicalColumn = { row, column -> textPaint.logicalColumn(if (review.isReviewing) review.screenState else liveScreenState, row, column, baseCharWidth) }
                         view.autoDetectUrls = terminalEmulator.autoDetectUrls

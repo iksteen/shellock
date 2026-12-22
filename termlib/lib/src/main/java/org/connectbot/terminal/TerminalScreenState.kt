@@ -134,6 +134,36 @@ internal class TerminalScreenState(
         return detectedUrlsAt(row)?.getOrNull(col)
     }
 
+    /**
+     * The visible text of the OSC 8 link at this cell, following it over the rows that it wraps
+     * onto. Null if no OSC 8 link covers the cell.
+     */
+    fun hyperlinkTextAt(row: Int, col: Int): String? {
+        if (row !in 0 until snapshot.rows || col !in 0 until snapshot.cols) return null
+        fun segment(at: Int, covers: (SemanticSegment) -> Boolean) =
+            getVisibleLine(at).semanticSegments.firstOrNull { it.semanticType == SemanticType.HYPERLINK && covers(it) }
+        val tapped = segment(row) { it.contains(col) } ?: return null
+        val url = tapped.metadata
+        val parts = ArrayDeque(listOf(row to tapped))
+        // At most a screen, so that an odd screen cannot make this slow.
+        while (parts.size < snapshot.rows) {
+            val (at, first) = parts.first()
+            if (first.startCol != 0 || at == 0) break
+            val before = segment(at - 1) { it.endCol >= snapshot.cols && it.metadata == url } ?: break
+            parts.addFirst(at - 1 to before)
+        }
+        while (parts.size < snapshot.rows) {
+            val (at, last) = parts.last()
+            if (last.endCol < snapshot.cols || at + 1 >= snapshot.rows) break
+            val after = segment(at + 1) { it.startCol == 0 && it.metadata == url } ?: break
+            parts.addLast(at + 1 to after)
+        }
+        return parts.joinToString("") { (at, part) ->
+            val cells = getVisibleLine(at).cells
+            cells.text(part.startCol.coerceAtMost(cells.size), part.endCol.coerceAtMost(cells.size))
+        }
+    }
+
     /** Shared with foreground drawing. Only rows containing detected links need cell storage. */
     fun detectedUrlsAt(row: Int): Array<String?>? {
         if (snapshot.sequenceNumber != cachedSequenceNumber || scrollbackPosition != cachedScrollbackPosition) {

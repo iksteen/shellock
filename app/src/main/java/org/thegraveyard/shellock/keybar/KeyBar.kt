@@ -29,7 +29,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -145,7 +145,7 @@ private fun Key(key: BarKey, modifiers: StickyModifiers, onAction: (KeyAction) -
             .onGloballyPositioned { coordinates = it }
             .pointerInput(key) {
                 awaitEachGesture {
-                    val down = awaitFirstDown()
+                    awaitFirstDown()
                     pressed = true
                     try {
                         when (awaitPress(viewConfiguration.longPressTimeoutMillis)) {
@@ -157,8 +157,8 @@ private fun Key(key: BarKey, modifiers: StickyModifiers, onAction: (KeyAction) -
                             Press.LONG -> when {
                                 key.alternates.isNotEmpty() -> {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    popup.open()
-                                    val index = awaitAlternate(popup, down.position) { coordinates?.localToScreen(it) }
+                                    popup.open(coordinates?.localToScreen(currentEvent.changes.first().position))
+                                    val index = awaitAlternate(popup) { coordinates?.localToScreen(it) }
                                     if (index != null) act(key.alternates[index])
                                 }
 
@@ -224,11 +224,16 @@ private suspend fun AwaitPointerEventScope.awaitPress(timeout: Long): Press = tr
 private class AlternatesState(size: Int) {
     var isOpen by mutableStateOf(false)
         private set
-    var selected by mutableIntStateOf(0)
-    val bounds = arrayOfNulls<Rect>(size)
 
-    fun open() {
-        selected = 0
+    /** Where the finger is. */
+    var finger by mutableStateOf<Offset?>(null)
+    val bounds = mutableStateListOf<Rect?>().apply { repeat(size) { add(null) } }
+
+    /** The alternate nearest to the finger, from the moment the popup is laid out. */
+    val selected: Int get() = finger?.let(::at) ?: 0
+
+    fun open(finger: Offset?) {
+        this.finger = finger
         isOpen = true
     }
 
@@ -237,9 +242,9 @@ private class AlternatesState(size: Int) {
     }
 
     /** The nearest alternate, or none when the finger is well below them. */
-    fun at(finger: Offset): Int {
+    private fun at(finger: Offset): Int {
         val known = bounds.withIndex().filter { it.value != null }
-        val bottom = known.maxOfOrNull { it.value!!.bottom } ?: return selected
+        val bottom = known.maxOfOrNull { it.value!!.bottom } ?: return 0
         val height = known.first().value!!.height
         if (finger.y > bottom + height * 3) return NOTHING
         return known.minBy { (_, rect) ->
@@ -254,12 +259,7 @@ private class AlternatesState(size: Int) {
     }
 }
 
-private suspend fun AwaitPointerEventScope.awaitAlternate(
-    popup: AlternatesState,
-    start: Offset,
-    toScreen: (Offset) -> Offset?,
-): Int? {
-    var moved = false
+private suspend fun AwaitPointerEventScope.awaitAlternate(popup: AlternatesState, toScreen: (Offset) -> Offset?): Int? {
     while (true) {
         val event = awaitPointerEvent()
         val change = event.changes.first()
@@ -267,8 +267,7 @@ private suspend fun AwaitPointerEventScope.awaitAlternate(
             change.consume()
             return popup.selected.takeIf { it != AlternatesState.NOTHING }
         }
-        if ((change.position - start).getDistance() > viewConfiguration.touchSlop) moved = true
-        if (moved) toScreen(change.position)?.let { popup.selected = popup.at(it) }
+        toScreen(change.position)?.let { popup.finger = it }
         // Keeps the bar from scrolling along.
         event.changes.forEach { it.consume() }
     }
@@ -307,7 +306,10 @@ private fun Alternates(actions: List<KeyAction>, state: AlternatesState) {
                                     .size(48.dp, 44.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest)
-                                    .onGloballyPositioned { state.bounds[index] = Rect(it.positionOnScreen(), it.size.toSize()) },
+                                    .onGloballyPositioned {
+                                        val bounds = Rect(it.positionOnScreen(), it.size.toSize())
+                                        if (state.bounds[index] != bounds) state.bounds[index] = bounds
+                                    },
                                 Alignment.Center,
                             ) {
                                 Text(

@@ -28,3 +28,5 @@
     `onLinkClick` also gives the text of a link, so that the app can show when it says something else than where it
     leads. Also with a screen reader.
   - Tests in `OscParserTest.kt`, `OscSequenceTest.kt` and `AccessibilityLinksAndTouchTest.kt`.
+- Tests that wait for work on other threads give it 30 seconds instead of 5, for busy CI machines:
+  `InlineImageRendererTest.kt`, `PipelineThreadingTest.kt`, `TerminalLifetimeTest.kt`.

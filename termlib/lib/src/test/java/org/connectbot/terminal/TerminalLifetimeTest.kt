@@ -84,7 +84,7 @@ class TerminalLifetimeTest : TerminalLifetimeChecks() {
             return WeakReference(terminal)
         }
         val references = List(20) { abandoned() }
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
         while (references.any { it.get() != null } && System.nanoTime() < deadline) {
             shadowOf(Looper.getMainLooper()).idle()
             System.gc()

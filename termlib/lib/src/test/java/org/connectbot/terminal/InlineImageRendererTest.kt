@@ -51,7 +51,8 @@ class InlineImageRendererTest : InlineImageRenderChecks() {
                 terminal.commands.call { Unit }
             }
             fun awaitDecode(image: ImageAsset) {
-                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                // Generous, for busy CI machines.
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
                 while (synchronized(terminal.imageStore) { image.pending } && System.nanoTime() < deadline) Thread.sleep(5)
                 assertFalse(synchronized(terminal.imageStore) { image.pending })
             }

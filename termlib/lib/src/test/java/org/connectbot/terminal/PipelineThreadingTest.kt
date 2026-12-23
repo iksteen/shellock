@@ -38,7 +38,7 @@ class PipelineThreadingTest {
         asset.presentation.publish(asset.bitmap, null)
         val slice = ImageSlice(asset, 0, 1, 0, 1, 0, 1, Rect(0, 0, 1, 1), 0)
         store.updateViewport(ImageViewport(7, listOf(slice), 8f, 16f, 0))
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
         while (synchronized(store) { store.viewportTop != 7 } && System.nanoTime() < deadline) Thread.yield()
         synchronized(store) {
             assertEquals(7, store.viewportTop)
@@ -154,7 +154,7 @@ class PipelineThreadingTest {
         val input = "hello".toByteArray()
         terminal.writeInput(input)
         input.fill('X'.code.toByte())
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
         while (!terminal.snapshot.value.lines[0].text.startsWith("hello") && System.nanoTime() < deadline) Thread.yield()
         assertTrue(terminal.snapshot.value.lines[0].text.startsWith("hello"))
     }

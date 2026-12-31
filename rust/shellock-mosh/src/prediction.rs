@@ -180,14 +180,9 @@ impl LocalPrediction {
     }
 
     pub(crate) fn expire(&mut self, now_ms: u64) -> bool {
-        if self
-            .expiration_deadline_ms()
+        self.expiration_deadline_ms()
             .is_some_and(|deadline| now_ms >= deadline)
-        {
-            self.clear()
-        } else {
-            false
-        }
+            && self.clear()
     }
 
     pub(crate) fn update_policy(&mut self, now_ms: u64, frame_interval_ms: Option<u64>) -> bool {

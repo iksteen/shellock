@@ -9,9 +9,11 @@ publish = false
 russh = { version = "0.66.2", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-mldsa", "key-rsa", "key-encryption"] }
 mosh-client = { path = "../shellock-mosh" }
 thiserror = "2"
-tokio = { version = "1", features = ["net", "rt", "rt-multi-thread", "sync", "time", "macros", "io-util"] }
+tokio = { version = "1", features = ["fs", "net", "rt", "rt-multi-thread", "sync", "time", "macros", "io-util"] }
 uniffi = "0.33"
 zeroize = "1.9"
+russh-sftp = { version = "4.0.0", features = ["raw-string"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 tempfile = "3"

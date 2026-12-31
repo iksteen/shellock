@@ -9,6 +9,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use zeroize::Zeroizing;
 
 use crate::check;
+use crate::files;
 use crate::hops::Hop;
 use crate::install;
 use crate::mosh::{self, MoshConfig};
@@ -170,6 +171,8 @@ pub(crate) enum Command {
     Follow(String),
     Suspend(oneshot::Sender<Option<Vec<u8>>>),
     Resume,
+    /// SSH only: an SFTP session on the same connection. Other protocols drop the sender.
+    OpenFiles(oneshot::Sender<Result<russh_sftp::client::SftpSession, Ended>>),
 }
 
 enum Answer {
@@ -297,7 +300,7 @@ impl Events {
     }
 }
 
-fn runtime() -> &'static Runtime {
+pub(crate) fn runtime() -> &'static Runtime {
     static RUNTIME: OnceLock<Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
@@ -312,7 +315,7 @@ fn runtime() -> &'static Runtime {
 /// One running terminal session.
 #[derive(uniffi::Object)]
 pub struct Session {
-    commands: mpsc::UnboundedSender<Command>,
+    pub(crate) commands: mpsc::UnboundedSender<Command>,
     events: Mutex<mpsc::Receiver<SessionEvent>>,
     pending: PendingAnswer,
     close: watch::Sender<bool>,
@@ -369,6 +372,18 @@ pub(crate) async fn close_requested(close: &mut watch::Receiver<bool>) {
     let _ = close.wait_for(|requested| *requested).await;
 }
 
+/// `work`, unless the session is asked to close first.
+pub(crate) async fn unless_closed<T>(
+    close: &mut watch::Receiver<bool>,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        () = close_requested(close) => None,
+        result = work => Some(result),
+    }
+}
+
 /// Runs a protocol that needs no orderly shutdown until it ends or is closed.
 async fn until_closed(
     mut close: watch::Receiver<bool>,
@@ -394,9 +409,9 @@ impl Session {
     ) -> Arc<Self> {
         let secrets = Secrets::from(credentials);
         Self::start(move |events, commands, close| {
-            until_closed(close, async move {
-                ssh::run(config, secrets, hops, size, snippets, events, commands).await
-            })
+            ssh::run(
+                config, secrets, hops, size, snippets, events, commands, close,
+            )
         })
     }
 
@@ -430,6 +445,15 @@ impl Session {
             until_closed(close, async move {
                 check::run(config, secrets, hops, log_in, events).await
             })
+        })
+    }
+
+    /// Logs in for SFTP only, with no shell; see `files`. Sends `Connected` once logged in.
+    #[uniffi::constructor]
+    pub fn connect_files(config: SshConfig, credentials: Credentials, hops: Vec<Hop>) -> Arc<Self> {
+        let secrets = Secrets::from(credentials);
+        Self::start(move |events, commands, close| {
+            files::serve(config, secrets, hops, events, commands, close)
         })
     }
 

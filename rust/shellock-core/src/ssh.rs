@@ -1,5 +1,7 @@
 //! SSH connections: transport, host key check, authentication and the shell.
 
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use std::borrow::Cow;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -8,15 +10,16 @@ use std::time::Duration;
 use russh::client::{self, AuthResult, Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::{Algorithm, EcdsaCurve, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKey};
 use russh::{ChannelMsg, ChannelOpenFailure, Disconnect, MethodKind, Preferred, cipher, kex, mac};
+use russh_sftp::client::{self as sftp, SftpSession};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::time::timeout;
 use zeroize::Zeroizing;
 
 use crate::hops::{self, BoxStream, Chain, Hop};
 use crate::session::{
     CloseReason, Command, ConnectStep, Ended, Events, HostKey, LoginAnswer, PromptField,
-    PromptKind, Secrets, SessionEvent, TerminalSize, ended,
+    PromptKind, Secrets, SessionEvent, TerminalSize, ended, unless_closed,
 };
 use crate::startup::Startup;
 
@@ -27,6 +30,14 @@ const KEEPALIVE: Duration = Duration::from_secs(30);
 const INTERACTIVE_ATTEMPTS: u32 = 3;
 /// What a server may send before it confirms that there is a shell.
 const MAX_EARLY_OUTPUT: usize = 1 << 20;
+/// How long an SFTP request may go unanswered.
+const SFTP_TIMEOUT_SECS: u64 = 30;
+
+/// For the server to start SFTP on a channel.
+const SFTP_START_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// For a connection to say goodbye after it was closed here; a dead network would never answer.
+pub(crate) const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct SshConfig {
@@ -247,6 +258,59 @@ impl Connection {
             .handle
             .disconnect(Disconnect::ByApplication, "", "")
             .await;
+    }
+
+    /// Starts SFTP on a channel of its own, if the server does so in time.
+    pub(crate) async fn open_files(&self) -> Result<SftpSession, Ended> {
+        tokio::time::timeout(SFTP_START_TIMEOUT, self.start_files())
+            .await
+            .unwrap_or_else(|_| {
+                Err(ended(
+                    CloseReason::Protocol,
+                    format!("{} did not start SFTP in time", self.host),
+                ))
+            })
+    }
+
+    async fn start_files(&self) -> Result<SftpSession, Ended> {
+        let fail = |error: russh::Error| self.lost(error.to_string());
+        let mut channel = self.handle.channel_open_session().await.map_err(fail)?;
+        channel
+            .request_subsystem(true, "sftp")
+            .await
+            .map_err(fail)?;
+        loop {
+            match channel.wait().await {
+                Some(ChannelMsg::Success) => break,
+                Some(ChannelMsg::Failure | ChannelMsg::Close) => {
+                    return Err(ended(
+                        CloseReason::Protocol,
+                        format!("{} does not offer SFTP", self.host),
+                    ));
+                }
+                Some(_) => {}
+                None => return Err(self.lost("connection lost")),
+            }
+        }
+        let config = sftp::Config {
+            request_timeout_secs: SFTP_TIMEOUT_SECS,
+            ..sftp::Config::default()
+        };
+        SftpSession::new_with_config(channel.into_stream(), config)
+            .await
+            .map_err(|error| {
+                ended(
+                    CloseReason::Protocol,
+                    format!("SFTP did not start: {error}"),
+                )
+            })
+    }
+
+    /// Resolves when the connection has ended, from either side.
+    pub(crate) async fn closed(&self) {
+        while !self.handle.is_closed() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
     }
 
     /// Runs a command without a terminal and returns its output, bounded in size.
@@ -767,6 +831,7 @@ async fn keyboard_interactive(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run(
     config: SshConfig,
     secrets: Secrets,
@@ -775,13 +840,20 @@ pub(crate) async fn run(
     snippets: Vec<String>,
     events: Events,
     commands: mpsc::UnboundedReceiver<Command>,
+    mut close: watch::Receiver<bool>,
 ) -> Ended {
-    let connection = match connect(&config, secrets, hops, None, &events).await {
-        Ok(connection) => connection,
-        Err(reason) => return reason,
-    };
-    let result = shell(&connection, size, snippets, &events, commands).await;
-    connection.disconnect().await;
+    let connection =
+        match unless_closed(&mut close, connect(&config, secrets, hops, None, &events)).await {
+            None => return ended(CloseReason::LocalClose, ""),
+            Some(Ok(connection)) => connection,
+            Some(Err(reason)) => return reason,
+        };
+    let shell = shell(&connection, size, snippets, &events, commands);
+    let result = unless_closed(&mut close, shell)
+        .await
+        .unwrap_or_else(|| ended(CloseReason::LocalClose, ""));
+    // Always, as SFTP on this connection would keep it open.
+    let _ = tokio::time::timeout(DISCONNECT_TIMEOUT, connection.disconnect()).await;
     result
 }
 
@@ -860,6 +932,8 @@ async fn shell(
         if had_output {
             startup.note_output();
         }
+        // Started beside the terminal, which keeps taking keys meanwhile.
+        let mut opening = FuturesUnordered::new();
         loop {
             let result = tokio::select! {
                 Some(command) = commands.recv() => match command {
@@ -871,8 +945,15 @@ async fn shell(
                         let _ = reply.send(None);
                         Ok(())
                     }
+                    Command::OpenFiles(reply) => {
+                        opening.push(async move {
+                            let _ = reply.send(connection.open_files().await);
+                        });
+                        Ok(())
+                    }
                     Command::NetworkChanged | Command::Follow(_) | Command::Resume => Ok(()),
                 },
+                Some(()) = opening.next(), if !opening.is_empty() => Ok(()),
                 Some(()) = outputs.recv() => {
                     startup.note_output();
                     Ok(())

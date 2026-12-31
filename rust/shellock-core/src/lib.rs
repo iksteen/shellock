@@ -5,6 +5,7 @@
 //! thread of its own, so no native thread ever calls into the JVM.
 
 mod check;
+pub mod files;
 pub mod hops;
 mod install;
 pub mod keys;

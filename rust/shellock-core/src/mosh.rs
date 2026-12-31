@@ -215,7 +215,7 @@ pub(crate) async fn run(
                 }
                 Command::Resume => early.suspended = false,
                 Command::Follow(host) => early.host = Some(host),
-                Command::NetworkChanged => {}
+                Command::NetworkChanged | Command::OpenFiles(_) => {}
             },
         }
     };
@@ -406,7 +406,7 @@ async fn drive(
                     let _ = session.rebind().await;
                 }
                 Command::Follow(host) if !closing => lookup = Some(find(host)),
-                Command::Follow(_) => {}
+                Command::Follow(_) | Command::OpenFiles(_) => {}
                 Command::Resume => {
                     suspend_when_connected = false;
                     let _ = session.resume().await;

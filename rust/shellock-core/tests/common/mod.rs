@@ -69,7 +69,7 @@ impl Sshd {
         let home = format!("#!/bin/sh\nexport HOME='{}/home'\n", root.display());
         std::fs::write(
             root.join("shell"),
-            home + "cd /\nif [ -n \"$SSH_ORIGINAL_COMMAND\" ]; then exec /bin/sh -c \"$SSH_ORIGINAL_COMMAND\"; fi\nPS1='READY> ' exec /bin/sh -i\n",
+            home + "cd /\ncase \"$SSH_ORIGINAL_COMMAND\" in */sftp-server) cd \"$HOME\";; esac\nif [ -n \"$SSH_ORIGINAL_COMMAND\" ]; then exec /bin/sh -c \"$SSH_ORIGINAL_COMMAND\"; fi\nPS1='READY> ' exec /bin/sh -i\n",
         )
         .unwrap();
         let mut config = format!(
@@ -79,6 +79,18 @@ impl Sshd {
              ForceCommand /bin/sh {0}/shell\n",
             root.display()
         );
+        // The forced shell runs it, as SSH_ORIGINAL_COMMAND. `extra` may bring its own.
+        if !extra.contains("Subsystem sftp")
+            && let Some(sftp) = [
+                "/usr/lib/ssh/sftp-server",
+                "/usr/libexec/openssh/sftp-server",
+                "/usr/lib/openssh/sftp-server",
+            ]
+            .into_iter()
+            .find(|program| Path::new(program).exists())
+        {
+            config.push_str(&format!("Subsystem sftp {sftp}\n"));
+        }
         for kind in host_key_types {
             let file = path(root, &format!("host_{kind}"));
             keygen(&["-q", "-t", kind, "-N", "", "-f", &file]);

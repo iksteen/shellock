@@ -494,7 +494,10 @@ async fn talk(
                     Command::Suspend(reply) => {
                         let _ = reply.send(None);
                     }
-                    Command::NetworkChanged | Command::Follow(_) | Command::Resume => {}
+                    Command::NetworkChanged
+                    | Command::Follow(_)
+                    | Command::Resume
+                    | Command::OpenFiles(_) => {}
                 },
                 snippet = startup.next(), if shell.is_ready(&line) => {
                     shell.reached = true;

@@ -223,7 +223,7 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
         // Also there while connecting, so that the server gets the right size from the start.
         val hidden = if (connecting) Modifier.clearAndSetSemantics { } else Modifier
         Column(Modifier.fillMaxSize().windowInsetsPadding(insets).then(hidden)) {
-            StatusStrip(session)
+            StatusStrip(session, onClose = ::leave)
             Terminal(
                 session.emulator,
                 Modifier.weight(1f).fillMaxWidth(),
@@ -397,7 +397,7 @@ private fun KeepScreenOn(on: Boolean) {
 
 /** Only there when something is worth knowing: progress, trouble, or a lack of encryption. */
 @Composable
-private fun StatusStrip(session: TerminalSession) {
+private fun StatusStrip(session: TerminalSession, onClose: () -> Unit) {
     val container = LocalContainer.current
     val state = session.state
     if (!session.established) return
@@ -417,7 +417,11 @@ private fun StatusStrip(session: TerminalSession) {
                     Text(describe(session), style = MaterialTheme.typography.bodyMedium)
                 }
             }
-            if (closed != null) TextButton({ container.sessions.reconnect(session) }) { Text("Reconnect") }
+            if (closed != null) {
+                // Takes it off the list of sessions, as its × there does.
+                TextButton(onClose) { Text("Close") }
+                TextButton({ container.sessions.reconnect(session) }) { Text("Reconnect") }
+            }
             if (session.detached) TextButton({ container.sessions.reattach(session) }) { Text("Resume") }
         }
     }

@@ -94,7 +94,7 @@ open class FakeFiles(private val tree: Map<String, List<RemoteEntry>> = emptyMap
 }
 
 /** A file on the device that only counts what happens to it. */
-class FakeLocalFile : LocalFile {
+class FakeLocalFile(override val once: Boolean = false) : LocalFile {
     val opened = AtomicInteger()
     val finished = AtomicBoolean()
     val discarded = AtomicBoolean()
@@ -107,6 +107,10 @@ class FakeLocalFile : LocalFile {
     override fun finish() = finished.set(true)
 
     override fun discard() = discarded.set(true)
+
+    val released = AtomicBoolean()
+
+    override fun release() = released.set(true)
 }
 
 /** A login for files only, which has logged in once told to. */

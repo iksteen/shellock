@@ -255,6 +255,7 @@ internal fun Browser(browser: FileBrowser, manager: SessionManager, navigation: 
                                     selection += browser.shown.filter { it.exactName }
                                 })
                             } else {
+                                // Also while choosing a folder for files that another app shared.
                                 if (!closed && browser.folder != null) {
                                     DropdownMenuItem({ Text("New folder") }, {
                                         menu = false
@@ -285,7 +286,7 @@ internal fun Browser(browser: FileBrowser, manager: SessionManager, navigation: 
         },
         snackbarHost = { SnackbarHost(messages) },
         floatingActionButton = {
-            if (selection.isEmpty() && !closed && browser.folder != null) {
+            if (selection.isEmpty() && !closed && browser.folder != null && browser.shared == null) {
                 Box {
                     ExtendedFloatingActionButton(
                         text = { Text("Upload") },
@@ -307,6 +308,18 @@ internal fun Browser(browser: FileBrowser, manager: SessionManager, navigation: 
         },
         bottomBar = {
             Column {
+                val shared = browser.shared
+                if (shared != null) {
+                    SharedBar(
+                        shared.size,
+                        enabled = browser.folder != null && !closed,
+                        onUpload = {
+                            browser.shared = null
+                            upload(shared)
+                        },
+                        onCancel = { browser.dropShared() },
+                    )
+                }
                 browser.listing?.let { ListingStrip(it) }
                 if (transfers.isNotEmpty()) TransfersStrip(transfers) { showTransfers = true }
             }
@@ -400,7 +413,11 @@ internal fun Browser(browser: FileBrowser, manager: SessionManager, navigation: 
     browser.pendingUpload?.let { upload ->
         ConflictDialog(
             upload.taken,
-            onDismiss = { browser.pendingUpload = null },
+            onDismiss = {
+                browser.pendingUpload = null
+                // Shared files stay open only until they are uploaded or given up.
+                upload.sources.forEach { it.file.release() }
+            },
         ) { choice ->
             browser.pendingUpload = null
             manager.queue(browser) { manager.upload(browser, upload.sources, choice) }
@@ -603,6 +620,18 @@ private fun ConflictDialog(taken: Set<String>, onDismiss: () -> Unit, onChoose: 
         },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
     )
+}
+
+/** For files that another app shared: choose a folder, then upload them there. */
+@Composable
+private fun SharedBar(count: Int, enabled: Boolean, onUpload: () -> Unit, onCancel: () -> Unit) {
+    Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.primaryContainer) {
+        Row(Modifier.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (count == 1) "Open the folder for the file" else "Open the folder for $count files", Modifier.weight(1f))
+            TextButton(onCancel) { Text("Cancel") }
+            androidx.compose.material3.Button(onUpload, enabled = enabled) { Text("Upload here") }
+        }
+    }
 }
 
 /** While the folders of a download are listed, before its files are queued. */

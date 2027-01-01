@@ -671,30 +671,43 @@ class SessionManager(
         }
         val created = mutableSetOf<String>()
         askForNotifications()
-        for (source in sources) {
-            val top = renamed[unitOf(source)] ?: continue
-            // The file's name, under the folders that lead to it.
-            val parts = if (source.folders.isEmpty()) listOf(top) else listOf(top) + source.folders.drop(1) + source.name
-            val path = parts.fold(folder, ::remotePath)
-            var parent = folder
-            for (name in parts.dropLast(1)) {
-                val inside = remotePath(parent, name)
-                parent = inside
-                if (created.add(inside)) {
-                    browser.using { remote ->
-                        try {
-                            remote.createDir(inside)
-                        } catch (_: FilesException.Exists) {
-                        }
-                    } ?: return
+        var next = 0
+        try {
+            while (next < sources.size) {
+                val source = sources[next]
+                val top = renamed[unitOf(source)]
+                if (top == null) {
+                    source.file.release()
+                    next++
+                    continue
                 }
+                // The file's name, under the folders that lead to it.
+                val parts = if (source.folders.isEmpty()) listOf(top) else listOf(top) + source.folders.drop(1) + source.name
+                val path = parts.fold(folder, ::remotePath)
+                var parent = folder
+                for (name in parts.dropLast(1)) {
+                    val inside = remotePath(parent, name)
+                    parent = inside
+                    if (created.add(inside)) {
+                        browser.using { remote ->
+                            try {
+                                remote.createDir(inside)
+                            } catch (_: FilesException.Exists) {
+                            }
+                        } ?: return
+                    }
+                }
+                transfers.add(
+                    TransferItem(
+                        transfers.newId(), browser, Direction.UPLOAD, source.name, path, source.size, source.file,
+                        modified = source.modified, files = { browser.files },
+                    ),
+                )
+                next++
             }
-            transfers.add(
-                TransferItem(
-                    transfers.newId(), browser, Direction.UPLOAD, source.name, path, source.size, source.file,
-                    modified = source.modified, files = { browser.files },
-                ),
-            )
+        } finally {
+            // Shared files that are not queued after all, such as when the connection is lost.
+            sources.drop(next).forEach { it.file.release() }
         }
         browser.refresh()
     }

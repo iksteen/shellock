@@ -65,7 +65,7 @@ class TransferItem(
         internal set
 
     val isActive get() = state == TransferState.Queued || state == TransferState.Running
-    val canRetry get() = state is TransferState.Failed || state == TransferState.Cancelled
+    val canRetry get() = (state is TransferState.Failed || state == TransferState.Cancelled) && !local.once
 
     internal var transfer: Transfer? = null
 
@@ -175,7 +175,10 @@ class TransferQueue(
             when {
                 e !is FilesException.Cancelled -> item.fail(e.text)
                 stopped != null -> item.fail(stopped)
-                else -> item.state = TransferState.Cancelled
+                else -> {
+                    item.state = TransferState.Cancelled
+                    ended(item)
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -196,6 +199,12 @@ class TransferQueue(
 
     private fun TransferItem.fail(message: String) {
         state = TransferState.Failed(message)
+        ended(this)
+    }
+
+    /** Closes a shared file that its transfer will not read after all; it cannot be retried. */
+    private fun ended(item: TransferItem) {
+        runCatching { item.local.release() }
     }
 
     fun cancel(item: TransferItem) {
@@ -203,6 +212,7 @@ class TransferQueue(
             TransferState.Queued -> {
                 item.job?.cancel()
                 item.state = TransferState.Cancelled
+                ended(item)
                 onChange()
             }
             TransferState.Running -> item.transfer?.cancel()

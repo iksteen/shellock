@@ -1,3 +1,11 @@
 <resources>
     <style name="Theme.Shellock" parent="Theme.AppCompat.DayNight.NoActionBar" />
+
+    <!-- Only a dialog over the app that shared files, while they are opened. -->
+    <style name="Theme.Shellock.Translucent">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
 </resources>

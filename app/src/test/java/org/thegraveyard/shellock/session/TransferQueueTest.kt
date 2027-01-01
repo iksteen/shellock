@@ -154,4 +154,24 @@ class TransferQueueTest {
         queue.retry(queued)
         settle("retried") { queued.state == TransferState.Done }
     }
+
+    @Test
+    fun `a shared file that never starts is closed again, and is not retried`() {
+        files.hold("/a")
+        files.hold("/b")
+        add("/a", Direction.UPLOAD)
+        add("/b", Direction.UPLOAD)
+        val cancelled = FakeLocalFile(once = true)
+        val stopped = FakeLocalFile(once = true)
+        val first = add("/c", Direction.UPLOAD, local = cancelled)
+        val second = add("/d", Direction.UPLOAD, local = stopped)
+        settle("waiting") { queue.items.count { it.state == TransferState.Running } == 2 }
+        queue.cancel(first)
+        assertTrue(cancelled.released.get())
+        assertFalse(first.canRetry)
+        queue.stopAll("out of time")
+        assertTrue(stopped.released.get())
+        assertFalse(second.canRetry)
+        assertEquals(0, cancelled.opened.get() + stopped.opened.get())
+    }
 }

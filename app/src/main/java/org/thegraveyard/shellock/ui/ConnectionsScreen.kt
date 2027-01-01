@@ -117,13 +117,15 @@ fun describe(session: TerminalSession): String = when (val state = session.state
 }
 
 @Composable
-fun SessionItem(session: TerminalSession, modifier: Modifier = Modifier, onClick: () -> Unit, onClose: () -> Unit) = ListItem(
+fun SessionItem(session: TerminalSession, modifier: Modifier = Modifier, onClick: () -> Unit, onClose: (() -> Unit)? = null) = ListItem(
     headlineContent = { Text(session.title) },
     supportingContent = { Text(describe(session)) },
     leadingContent = { AppIcon(R.drawable.ic_terminal, null) },
-    trailingContent = {
-        IconButton(onClose) {
-            AppIcon(R.drawable.ic_close, if (session.isClosed) "Remove ${session.title}" else "Disconnect ${session.title}")
+    trailingContent = onClose?.let { close ->
+        {
+            IconButton(close) {
+                AppIcon(R.drawable.ic_close, if (session.isClosed) "Remove ${session.title}" else "Disconnect ${session.title}")
+            }
         }
     },
     modifier = modifier.clickable(onClick = onClick),

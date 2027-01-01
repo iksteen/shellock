@@ -124,6 +124,15 @@ class FileBrowser(
     /** Whether its screen shows it. Without that and without transfers it ends. */
     var onScreen = true
 
+    /** Files shared by another app, to upload in the folder that the user picks. */
+    var shared by mutableStateOf<List<UploadSource>?>(null)
+
+    /** Gives up the shared files that were not uploaded. */
+    fun dropShared() {
+        shared?.forEach { it.file.release() }
+        shared = null
+    }
+
     val shown get() = entries.filter { showHidden || !it.name.startsWith(".") }.sortedForBrowsing()
 
     /** For a browser without a terminal session: once logged in. */
@@ -235,6 +244,9 @@ class FileBrowser(
     }
 
     override fun dispose() {
+        dropShared()
+        pendingUpload?.sources?.forEach { it.file.release() }
+        pendingUpload = null
         val files = files
         this.files = null
         if (files != null) {

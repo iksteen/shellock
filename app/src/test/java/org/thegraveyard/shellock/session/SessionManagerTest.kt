@@ -865,6 +865,29 @@ class SessionManagerTest {
     }
 
     @Test
+    fun `shared files are uploaded where chosen, and closed again if not`() {
+        val manager = manager()
+        val session = manager.start(connection(Protocol.SSH)).connected()
+        val core = latest
+        val browser = manager.browse(session)
+        settle("listed") { browser.folder == "/home/me" }
+        val kept = FakeLocalFile()
+        val skipped = FakeLocalFile()
+        val sources = listOf(UploadSource("new.txt", 10, null, kept), UploadSource("notes.txt", 10, null, skipped))
+        run { manager.upload(browser, sources, SessionManager.Conflict.SKIP) }
+        settle("uploaded") { manager.transfers.active.isEmpty() }
+        assertEquals(listOf("/home/me/new.txt"), core.remote.transferred.toList())
+        assertTrue("a skipped file is closed", skipped.released.get())
+
+        // Given up by leaving: closed with the browser.
+        val left = FakeLocalFile()
+        browser.shared = listOf(UploadSource("later.txt", 10, null, left))
+        manager.leaveBrowser(browser)
+        settle("ended") { manager.browsers.value.isEmpty() }
+        assertTrue("an unused shared file is closed", left.released.get())
+    }
+
+    @Test
     fun `many transfers update the notification at most once a second, and the last time when done`() {
         val manager = manager()
         val session = manager.start(connection(Protocol.SSH)).connected()
@@ -1042,5 +1065,19 @@ class SessionManagerTest {
         settle("asked") { browser.pendingUpload != null }
         assertEquals(setOf("notes.txt"), browser.pendingUpload!!.taken)
         assertTrue(manager.transfers.items.isEmpty())
+    }
+
+    @Test
+    fun `shared files waiting for an answer are closed when the files end`() {
+        val manager = manager()
+        val session = manager.start(connection(Protocol.SSH)).connected()
+        val browser = manager.browse(session)
+        settle("listed") { browser.folder == "/home/me" }
+        val shared = FakeLocalFile(once = true)
+        manager.queue(browser) { manager.offer(browser, listOf(UploadSource("notes.txt", 10, null, shared))) }
+        settle("asked") { browser.pendingUpload != null }
+        manager.leaveBrowser(browser)
+        settle("ended") { manager.browsers.value.isEmpty() }
+        assertTrue(shared.released.get())
     }
 }

@@ -14,9 +14,18 @@ import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileNotFoundException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 /** One file on this device that a transfer writes or reads. */
 interface LocalFile {
+    /** Gives up a file that was opened in advance and will not be used after all. */
+    fun release() {}
+
+    /** Whether it can be read only once, as a shared file: a failed transfer cannot be retried. */
+    val once: Boolean get() = false
+
     /** A descriptor that the Rust core takes over and closes. Called on a background thread. */
     fun open(): Int
 
@@ -143,12 +152,37 @@ open class LocalFiles(private val context: Context) {
         return source.copy(file = object : LocalFile {
             private var taken = false
 
+            override val once get() = true
+
             override fun open(): Int {
-                check(!taken) { "Already uploaded" }
+                check(!taken) { "A shared file can be uploaded once" }
                 taken = true
                 return fd
             }
+
+            override fun release() {
+                if (taken) return
+                taken = true
+                runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
+            }
         })
+    }
+
+    /**
+     * Opens files that another app shares and hands each to [found], off the main thread as that
+     * may mean fetching them. Those that cannot be read are left out.
+     */
+    suspend fun shared(uris: List<Uri>, found: (UploadSource) -> Unit) = withContext(Dispatchers.IO) {
+        for (uri in uris.take(MAX_SHARED)) {
+            ensureActive()
+            val source = try {
+                opened(source(uri))
+            } catch (e: Exception) {
+                // Such as a file that its app no longer offers.
+                continue
+            }
+            found(source)
+        }
     }
 
     private fun reading(uri: Uri) = object : LocalFile {
@@ -228,6 +262,9 @@ open class LocalFiles(private val context: Context) {
 
     companion object {
         private val treeLock = Any()
+
+        /** Each shared file stays open until it is uploaded. */
+        const val MAX_SHARED = 500
 
         fun mimeType(name: String): String =
             MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"

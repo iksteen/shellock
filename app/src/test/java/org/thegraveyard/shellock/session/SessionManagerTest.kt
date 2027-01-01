@@ -2,12 +2,14 @@ package org.thegraveyard.shellock.session
 
 import android.app.KeyguardManager
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Looper
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
+import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -46,10 +48,12 @@ import org.thegraveyard.shellock.core.MoshConfig
 import org.thegraveyard.shellock.core.NoHandle
 import org.thegraveyard.shellock.core.PromptField
 import org.thegraveyard.shellock.core.PromptKind
+import org.thegraveyard.shellock.core.RemoteFiles
 import org.thegraveyard.shellock.core.Session
 import org.thegraveyard.shellock.core.SessionEvent
 import org.thegraveyard.shellock.core.SshConfig
 import org.thegraveyard.shellock.core.TerminalSize
+import org.thegraveyard.shellock.data.BackgroundPolicy
 import org.thegraveyard.shellock.data.Connection
 import org.thegraveyard.shellock.data.MoshListen
 import org.thegraveyard.shellock.data.Protocol
@@ -86,6 +90,21 @@ private class FakeSession(private val directory: File) : Session(NoHandle) {
     }
 
     fun end() = emit(SessionEvent.Closed(CloseReason.REMOTE_EXIT, ""))
+
+    /** What SFTP on this session finds. */
+    val remote = FakeFiles(
+        mapOf(
+            "/home/me" to listOf(file("/home/me/notes.txt"), folder("/home/me/photos")),
+            "/home/me/photos" to listOf(file("/home/me/photos/a.jpg"), folder("/home/me/photos/2024"), folder("/home/me/photos/loop", link = true)),
+            "/home/me/photos/2024" to listOf(file("/home/me/photos/2024/b.jpg")),
+            "/home/me/old" to listOf(file("/home/me/old/caf\uFFFD.txt").copy(exactName = false), file("/home/me/old/plain.txt")),
+        ),
+    )
+
+    override fun files(): RemoteFiles {
+        use()
+        return remote
+    }
 
     private fun use() = check(closes.get() == 0) { "Session object has already been destroyed" }
 
@@ -182,11 +201,18 @@ class SessionManagerTest {
 
         override fun testRoute(config: SshConfig, credentials: Credentials, hops: List<Hop>, logIn: Boolean): Session =
             start().also { it.config = config; it.hops = hops }
+
+        override fun files(config: SshConfig, credentials: Credentials, hops: List<Hop>): Session =
+            start().also { it.config = config; it.hops = hops }
     }
 
     private fun manager() = SessionManager(
         context, database, vault, SettingsStore(context, scope), ActivityGateway(),
-        SnapshotStore(directory, vault), scope, connector,
+        SnapshotStore(directory, vault), scope, connector, ::FakeTransfer,
+        // Robolectric cannot hand over file descriptors.
+        object : LocalFiles(context) {
+            override fun forOpening(id: Long, name: String): LocalFile = FakeLocalFile()
+        },
     ).also { manager -> settle { manager.restored.value } }
 
     private fun settle(what: String = "", condition: () -> Boolean) {
@@ -707,5 +733,284 @@ class SessionManagerTest {
         assertNull(run { database.connections().get(saved.id) }!!.username)
         manager.endRouteTest()
         assertNull(manager.routeTest)
+    }
+
+    // Files
+
+    @Test
+    fun `files of a mosh connection log in over SSH and end with their screen`() {
+        val manager = manager()
+        val browser = manager.browse(connection(Protocol.MOSH))
+        settle("logging in") { browser.core != null }
+        val core = latest
+        assertNull("no mosh-server for files", core.mosh)
+        core.emit(SessionEvent.Connected)
+        settle("listed") { browser.folder == "/home/me" }
+        assertEquals(listOf("photos", "notes.txt"), browser.shown.map { it.name })
+        // Kept alive while it is open, such as while the user picks files elsewhere.
+        assertEquals(listOf(browser), manager.browsersOnline)
+        val service = Intent(context, SessionService::class.java).component
+        assertEquals(service, shadowOf(context as android.app.Application).peekNextStartedService()?.component)
+        manager.leaveBrowser(browser)
+        settle("ended") { manager.browsers.value.isEmpty() }
+        assertTrue(manager.browsersOnline.isEmpty())
+        assertEquals(1, core.disconnects.get())
+        settle("SFTP ended") { core.remote.ended.get() }
+
+        // Starts where it was last time.
+        val again = manager.browse(connection(Protocol.MOSH))
+        settle("logging in") { again.core != null }
+    }
+
+    @Test
+    fun `files of an SSH session use its connection and outlive their screen while transferring`() {
+        val manager = manager()
+        val session = manager.start(connection(Protocol.SSH)).connected()
+        val core = latest
+        val browser = manager.browse(session)
+        settle("listed") { browser.folder == "/home/me" }
+        assertEquals("no second login", 1, cores.size)
+
+        val hold = core.remote.hold("/home/me/notes.txt")
+        run { manager.download(browser, listOf(file("/home/me/notes.txt")), SessionManager.Destination.Open) }
+        settle("running") { manager.transfers.items.singleOrNull()?.state == TransferState.Running }
+        assertEquals(1, manager.transfersOn(session))
+        manager.leaveBrowser(browser)
+        settleFully()
+        assertEquals(listOf(browser), manager.browsers.value)
+
+        hold.countDown()
+        settle("ended") { manager.browsers.value.isEmpty() }
+        assertEquals("the session goes on", 0, core.disconnects.get())
+        assertEquals(setOf("/home/me/notes.txt"), core.remote.transferred.toSet())
+        // Its finished transfers went with it.
+        assertTrue(manager.transfers.items.isEmpty())
+    }
+
+    @Test
+    fun `downloading a folder takes what is in it, but not through links`() {
+        val manager = manager()
+        val session = manager.start(connection(Protocol.SSH)).connected()
+        val core = latest
+        val browser = manager.browse(session)
+        settle("listed") { browser.folder == "/home/me" }
+        run { manager.download(browser, listOf(folder("/home/me/photos")), SessionManager.Destination.Open) }
+        settle("downloaded") { manager.transfers.items.size == 2 && manager.transfers.active.isEmpty() }
+        assertEquals(setOf("/home/me/photos/a.jpg", "/home/me/photos/2024/b.jpg"), core.remote.transferred.toSet())
+    }
+
+    @Test
+    fun `a folder shows while it is listed, and listing it can be cancelled`() {
+        val manager = manager()
+        val session = manager.start(connection(Protocol.SSH)).connected()
+        val core = latest
+        val browser = manager.browse(session)
+        settle("listed") { browser.folder == "/home/me" }
+        val slow = core.remote.hold("/home/me/photos/2024")
+        val downloading = scope.async { manager.download(browser, listOf(folder("/home/me/photos")), SessionManager.Destination.Open) }
+        settle("listing") { browser.listing?.files == 1 }
+        val listing = browser.listing!!
+        assertEquals("photos", listing.name)
+        listing.cancelled.set(true)
+        slow.countDown()
+        settle("stopped") { downloading.isCompleted }
+        assertEquals(false, downloading.getCompleted())
+        assertNull(browser.listing)
+        assertTrue("nothing queued", manager.transfers.items.isEmpty())
+
+        // Not cancelled: queued, and no longer shown.
+        assertEquals(true, run { manager.download(browser, listOf(folder("/home/me/photos")), SessionManager.Destination.Open) })
+        assertNull(browser.listing)
+        assertEquals(2, manager.transfers.items.size)
+    }
+
+    @Test
+    fun `uploads keep both, replace or skip what is already there`() {
+        val manager = manager()
+        val session = manager.start(connection(Protocol.SSH)).connected()
+        val core = latest
+        val browser = manager.browse(session)
+        settle("listed") { browser.folder == "/home/me" }
+        val sources = listOf(
+            UploadSource("notes.txt", 10, null, FakeLocalFile()),
+            UploadSource("a.jpg", 10, null, FakeLocalFile(), listOf("photos")),
+            UploadSource("b.jpg", 10, null, FakeLocalFile(), listOf("photos", "2024")),
+            UploadSource("new.txt", 10, null, FakeLocalFile()),
+        )
+        assertEquals(setOf("notes.txt", "photos"), manager.conflicts(browser, listOf("notes.txt", "photos", "new.txt")))
+
+        val listings = core.remote.listings.get()
+        run { manager.upload(browser, sources, SessionManager.Conflict.KEEP_BOTH) }
+        settle("uploaded") { manager.transfers.active.isEmpty() }
+        // Listed again once, when queued, and again when an upload to the folder on screen is done.
+        settle("listed again") { core.remote.listings.get() >= listings + 2 }
+        assertEquals(
+            setOf("/home/me/notes (1).txt", "/home/me/photos (1)/a.jpg", "/home/me/photos (1)/2024/b.jpg", "/home/me/new.txt"),
+            core.remote.transferred.toSet(),
+        )
+        assertEquals(setOf("/home/me/photos (1)", "/home/me/photos (1)/2024"), core.remote.created.toSet())
+
+        core.remote.transferred.clear()
+        run { manager.upload(browser, sources.map { it.copy(file = FakeLocalFile()) }, SessionManager.Conflict.SKIP) }
+        settle("uploaded") { manager.transfers.active.isEmpty() }
+        assertEquals(setOf("/home/me/new.txt"), core.remote.transferred.toSet())
+
+        core.remote.transferred.clear()
+        run { manager.upload(browser, sources.map { it.copy(file = FakeLocalFile()) }, SessionManager.Conflict.REPLACE) }
+        settle("uploaded") { manager.transfers.active.isEmpty() }
+        assertEquals(
+            setOf("/home/me/notes.txt", "/home/me/photos/a.jpg", "/home/me/photos/2024/b.jpg", "/home/me/new.txt"),
+            core.remote.transferred.toSet(),
+        )
+    }
+
+    @Test
+    fun `many transfers update the notification at most once a second, and the last time when done`() {
+        val manager = manager()
+        val session = manager.start(connection(Protocol.SSH)).connected()
+        val browser = manager.browse(session)
+        settle("listed") { browser.folder == "/home/me" }
+        val app = shadowOf(context as android.app.Application)
+        fun started() = generateSequence { app.nextStartedService }.count()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+        started()
+
+        val many = (1..40).map { file("/home/me/file$it") }
+        run { manager.download(browser, many, SessionManager.Destination.Open) }
+        settle("downloaded") { manager.transfers.items.size == 40 && manager.transfers.active.isEmpty() }
+        assertTrue("throttled", started() <= 2)
+        // The last state still reaches the notification.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1500))
+        assertEquals(1, started())
+    }
+
+    @Test
+    fun `files with the same name upload under names of their own`() {
+        val manager = manager()
+        val session = manager.start(connection(Protocol.SSH)).connected()
+        val core = latest
+        val browser = manager.browse(session)
+        settle("listed") { browser.folder == "/home/me" }
+        val sources = listOf(
+            UploadSource("new.txt", 10, null, FakeLocalFile()),
+            UploadSource("new.txt", 10, null, FakeLocalFile()),
+            UploadSource("notes.txt", 10, null, FakeLocalFile()),
+            UploadSource("notes.txt", 10, null, FakeLocalFile()),
+        )
+        run { manager.upload(browser, sources, SessionManager.Conflict.REPLACE) }
+        settle("uploaded") { manager.transfers.items.size == 4 && manager.transfers.active.isEmpty() }
+        assertEquals(
+            setOf("/home/me/new.txt", "/home/me/new (1).txt", "/home/me/notes.txt", "/home/me/notes (1).txt"),
+            core.remote.transferred.toSet(),
+        )
+    }
+
+    @Test
+    fun `files of a session that disconnects in the background log in themselves`() {
+        val manager = manager()
+        val stored = Connection(protocol = Protocol.SSH, host = "example.org", port = 22, backgroundPolicy = BackgroundPolicy.DISCONNECT)
+        val connection = stored.copy(id = run { database.connections().save(stored, emptyList()) })
+        val session = manager.start(connection).connected()
+        val terminal = latest
+        val browser = manager.browse(session)
+        settle("logging in") { browser.core != null }
+        assertNull(browser.terminal)
+        assertTrue(latest !== terminal)
+    }
+
+    @Test
+    fun `a folder that cannot be read is left out of a download`() {
+        val manager = manager()
+        val session = manager.start(connection(Protocol.SSH)).connected()
+        val core = latest
+        val browser = manager.browse(session)
+        settle("listed") { browser.folder == "/home/me" }
+        val queued = run { manager.download(browser, listOf(folder("/home/me/gone"), folder("/home/me/photos")), SessionManager.Destination.Open) }
+        assertTrue(queued)
+        settle("downloaded") { manager.transfers.items.size == 2 && manager.transfers.active.isEmpty() }
+        assertEquals(setOf("/home/me/photos/a.jpg", "/home/me/photos/2024/b.jpg"), core.remote.transferred.toSet())
+        assertEquals("Left out a folder that could not be read", browser.problem)
+    }
+
+    @Test
+    fun `reconnecting the files ends their earlier login`() {
+        val manager = manager()
+        val browser = manager.browse(connection(Protocol.MOSH))
+        settle("logging in") { browser.core != null }
+        val first = latest
+        first.emit(SessionEvent.Connected)
+        settle("listed") { browser.folder == "/home/me" }
+        manager.reconnectBrowser(browser)
+        settle("logging in again") { browser.core != null && latest !== first }
+        assertEquals(1, first.disconnects.get())
+    }
+
+    @Test
+    fun `picked files stay readable until their transfers are done`() {
+        val manager = manager()
+        val session = manager.start(connection(Protocol.SSH)).connected()
+        val browser = manager.browse(session)
+        settle("listed") { browser.folder == "/home/me" }
+        val picked = android.net.Uri.parse("content://org.example.documents/document/report.pdf")
+        val sources = run { manager.filesToUpload(listOf(picked), openNow = false) }
+        assertEquals("report.pdf", sources.single().name)
+        assertEquals(listOf(picked), context.contentResolver.persistedUriPermissions.map { it.uri })
+        // Not uploaded after all: given up with the screen.
+        manager.leaveBrowser(browser)
+        settle("released") { context.contentResolver.persistedUriPermissions.isEmpty() }
+    }
+
+    @Test
+    fun `files open at home when the last folder is gone`() {
+        val manager = manager()
+        val session = manager.start(connection(Protocol.SSH)).connected()
+        val core = latest
+        val first = manager.browse(session)
+        settle("listed") { first.folder == "/home/me" }
+        run { first.show("/home/me/photos") }
+        manager.leaveBrowser(first)
+        core.remote.gone += "/home/me/photos"
+        val again = manager.browse(session)
+        settle("listed again") { again.folder != null }
+        assertEquals("/home/me", again.folder)
+    }
+
+    @Test
+    fun `an upload that has not finished takes its name`() {
+        val manager = manager()
+        val session = manager.start(connection(Protocol.SSH)).connected()
+        val core = latest
+        val browser = manager.browse(session)
+        settle("listed") { browser.folder == "/home/me" }
+        val hold = core.remote.hold("/home/me/new.txt")
+        run { manager.upload(browser, listOf(UploadSource("new.txt", 10, null, FakeLocalFile())), SessionManager.Conflict.REPLACE) }
+        settle("running") { manager.transfers.active.isNotEmpty() }
+        assertEquals(setOf("new.txt"), manager.conflicts(browser, listOf("new.txt", "other.txt")))
+        run { manager.upload(browser, listOf(UploadSource("new.txt", 10, null, FakeLocalFile())), SessionManager.Conflict.KEEP_BOTH) }
+        hold.countDown()
+        settle("uploaded") { manager.transfers.active.isEmpty() }
+        assertEquals(setOf("/home/me/new.txt", "/home/me/new (1).txt"), core.remote.transferred.toSet())
+    }
+
+    @Test
+    fun `names that Shellock cannot use are left out of a download`() {
+        val manager = manager()
+        val session = manager.start(connection(Protocol.SSH)).connected()
+        val core = latest
+        val browser = manager.browse(session)
+        settle("listed") { browser.folder == "/home/me" }
+        assertTrue(run { manager.download(browser, listOf(folder("/home/me/old")), SessionManager.Destination.Open) })
+        settle("downloaded") { manager.transfers.active.isEmpty() }
+        assertEquals(setOf("/home/me/old/plain.txt"), core.remote.transferred.toSet())
+        assertEquals("Left out a name that Shellock cannot use", browser.problem)
+    }
+
+    @Test
+    fun `opening the app gives background transfers their time again`() {
+        val manager = manager()
+        SessionService.refuseDataSync()
+        assertFalse(SessionService.dataSyncAllowed())
+        manager.onForeground()
+        assertTrue(SessionService.dataSyncAllowed())
     }
 }

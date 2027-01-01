@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.KeyguardManager
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -29,6 +30,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.thegraveyard.shellock.ActivityGateway
 import org.thegraveyard.shellock.core.CloseReason
+import org.thegraveyard.shellock.core.EntryKind
+import org.thegraveyard.shellock.core.FilesException
+import org.thegraveyard.shellock.core.RemoteEntry
+import org.thegraveyard.shellock.core.RemoteFiles
 import org.thegraveyard.shellock.core.Credentials
 import org.thegraveyard.shellock.core.Hop
 import org.thegraveyard.shellock.core.LocalEcho
@@ -37,6 +42,7 @@ import org.thegraveyard.shellock.core.Session
 import org.thegraveyard.shellock.core.SessionEvent
 import org.thegraveyard.shellock.core.SshConfig
 import org.thegraveyard.shellock.core.TelnetConfig
+import org.thegraveyard.shellock.core.Transfer
 import org.thegraveyard.shellock.data.BackgroundPolicy
 import org.thegraveyard.shellock.data.Connection
 import org.thegraveyard.shellock.data.Echo
@@ -58,6 +64,10 @@ import org.thegraveyard.shellock.vault.VaultException
 /** In milliseconds. */
 private const val NETWORK_SETTLES = 500L
 
+/** How often the notification shows the progress of transfers, in milliseconds. */
+private const val NOTIFICATION_PROGRESS = 2000L
+private const val SERVICE_UPDATE_INTERVAL = 1000L
+
 /** All open sessions. Main thread only. */
 class SessionManager(
     private val context: Context,
@@ -68,6 +78,9 @@ class SessionManager(
     private val snapshots: SnapshotStore,
     private val scope: CoroutineScope,
     private val connector: Connector = Connector(),
+    /** Tests put fakes in its place. */
+    newTransfer: () -> Transfer = { Transfer() },
+    private val localFiles: LocalFiles = LocalFiles(context),
 ) {
     private val _sessions = MutableStateFlow<List<TerminalSession>>(emptyList())
     val sessions: StateFlow<List<TerminalSession>> = _sessions.asStateFlow()
@@ -211,6 +224,7 @@ class SessionManager(
             is TerminalSession -> connect(attempt)
             is KeyInstallation -> retryInstallation(attempt)
             is RouteTest -> retryRouteTest(attempt)
+            is FileBrowser -> reconnectBrowser(attempt)
         }
     }
 
@@ -232,7 +246,9 @@ class SessionManager(
             try {
                 // A test tries what is being edited, rather than what is saved.
                 val test = attempt as? RouteTest
-                val connection = if (test != null) attempt.connection else database.connections().get(attempt.connection.id) ?: attempt.connection
+                val stored = if (test != null) attempt.connection else database.connections().get(attempt.connection.id) ?: attempt.connection
+                // Files go over SSH, also for a mosh connection.
+                val connection = if (attempt is FileBrowser) stored.copy(protocol = Protocol.SSH) else stored
                 // Edited since the last attempt.
                 if (connection.title != attempt.connection.title) attempt.title = title(connection)
                 attempt.connection = connection
@@ -265,7 +281,7 @@ class SessionManager(
                 val core = start(connection, ssh, credentials, hops)
                 attempt.attach(core)
                 pauseIfLate()
-                SessionService.update(context, this@SessionManager)
+                updateService()
             } catch (e: RouteProblem) {
                 attempt.fail(e.message.orEmpty())
             } catch (e: VaultException) {
@@ -334,6 +350,350 @@ class SessionManager(
                 if (attempt.vaultReady === ready) attempt.question = Question.SetUpVault(problem)
             }
         }
+    }
+
+    // Files
+
+    private val _browsers = MutableStateFlow<List<FileBrowser>>(emptyList())
+    val browsers: StateFlow<List<FileBrowser>> = _browsers.asStateFlow()
+
+    /** The last folder shown for each connection, while the app runs. */
+    private val lastFolders = mutableMapOf<Long, String>()
+
+    /** Files opened in another app once downloaded, for the screen to hand over. */
+    private val _toOpen = Channel<TransferItem>(Channel.BUFFERED)
+    val toOpen: Flow<TransferItem> = _toOpen.receiveAsFlow()
+
+    val transfers = TransferQueue(scope, onChange = ::transfersChanged, onOpen = { _toOpen.trySend(it) }, newTransfer = newTransfer)
+
+    init {
+        scope.launch(Dispatchers.IO) {
+            localFiles.clearOpened()
+            localFiles.releaseAll()
+        }
+    }
+
+    /** Refreshes the notification's progress while transfers run. */
+    private var progressTicker: Job? = null
+
+    private var serviceUpdatedAt: Long? = null
+    private var serviceUpdate: Job? = null
+
+    /**
+     * Starts, refreshes or stops the service. Android drops a notification's updates beyond a few
+     * a second, which left a stale one after many small transfers: at most one a second, and
+     * always the latest state, which the delayed update reads when it runs.
+     */
+    private fun updateService() {
+        if (serviceUpdate != null) return
+        val wait = serviceUpdatedAt?.let { it + SERVICE_UPDATE_INTERVAL - SystemClock.elapsedRealtime() } ?: 0
+        if (wait <= 0) {
+            serviceUpdatedAt = SystemClock.elapsedRealtime()
+            SessionService.update(context, this)
+            return
+        }
+        serviceUpdate = scope.launch {
+            delay(wait)
+            serviceUpdate = null
+            serviceUpdatedAt = SystemClock.elapsedRealtime()
+            SessionService.update(context, this@SessionManager)
+        }
+    }
+
+    /** Uploads that are done and whose folder has been listed again since. */
+    private val listedAfter = mutableSetOf<Long>()
+
+    private fun transfersChanged() {
+        // Shows a file once it is uploaded to the folder on screen.
+        val again = mutableSetOf<FileBrowser>()
+        for (item in transfers.items) {
+            if (item.direction != Direction.UPLOAD || item.state != TransferState.Done || !listedAfter.add(item.id)) continue
+            val browser = item.owner as? FileBrowser ?: continue
+            if (parentFolder(item.remotePath) == browser.folder) again += browser
+        }
+        listedAfter.retainAll(transfers.items.map { it.id }.toSet())
+        releaseHeld()
+        again.forEach { scope.launch { it.refresh() } }
+        browsers.value.forEach(::endIfIdle)
+        updateService()
+        if (transfers.active.isEmpty()) {
+            progressTicker?.cancel()
+            progressTicker = null
+        } else if (progressTicker == null) {
+            progressTicker = scope.launch {
+                while (true) {
+                    delay(NOTIFICATION_PROGRESS)
+                    updateService()
+                }
+            }
+        }
+    }
+
+    fun findBrowser(id: String) = browsers.value.find { it.id == id }
+
+    /** Files of a saved connection, with a login of their own. */
+    fun browse(connection: Connection): FileBrowser {
+        val browser = FileBrowser(connection, null, scope, ::onEvent, lastFolders[connection.id])
+        _browsers.update { it + browser }
+        reconnectBrowser(browser)
+        return browser
+    }
+
+    /** Files of an open session: on its own connection for SSH, and with a login of their own for mosh. */
+    fun browse(session: TerminalSession): FileBrowser {
+        // Not if the session disconnects in the background, as picking files to upload puts it there.
+        val shares = session.connection.protocol == Protocol.SSH && !session.isClosed && policy(session) != BackgroundPolicy.DISCONNECT
+        val browser = FileBrowser(session.connection, session.takeIf { shares }, scope, ::onEvent, lastFolders[session.connection.id])
+        _browsers.update { it + browser }
+        reconnectBrowser(browser)
+        return browser
+    }
+
+    fun reconnectBrowser(browser: FileBrowser) {
+        // Its own login from before, which may still be open.
+        browser.abandon()
+        val terminal = browser.terminal
+        if (terminal != null && !terminal.isClosed && terminal.core != null) {
+            browser.startOnTerminal()
+            return
+        }
+        browser.detachFromTerminal()
+        attempt(browser) { _, ssh, credentials, hops -> connector.files(ssh, credentials, hops) }
+    }
+
+    /** Its screen is gone. It ends once its transfers have. */
+    fun leaveBrowser(browser: FileBrowser) {
+        browser.folder?.let { lastFolders[browser.connection.id] = it }
+        browser.onScreen = false
+        endIfIdle(browser)
+        // Such as a folder picked to upload, and then not.
+        releaseHeld()
+    }
+
+    /** Back on its screen, such as from the notification. */
+    fun showBrowser(browser: FileBrowser) {
+        browser.onScreen = true
+    }
+
+    private fun endIfIdle(browser: FileBrowser) {
+        if (browser.onScreen || transfers.items.any { it.owner === browser && it.isActive }) return
+        _browsers.update { it - browser }
+        attempts.remove(browser.id)?.cancel()
+        transfers.forget(browser)
+        browser.dispose()
+        updateService()
+    }
+
+    /**
+     * File browsers with a login of their own, which the service keeps alive: Android cuts the
+     * network of an app in the background, such as while the user picks files to upload.
+     */
+    val browsersOnline get() = browsers.value.filter { it.terminal == null && !it.isClosed }
+
+    /** Transfers on the connection of [session], which end with it. */
+    fun transfersOn(session: TerminalSession) =
+        transfers.active.count { item -> browsers.value.any { it === item.owner && it.terminal === session } }
+
+    /** Where downloads go. */
+    sealed interface Destination {
+        /** The Downloads folder, under Shellock. */
+        data object Downloads : Destination
+
+        /** One file, as the user named it in the save dialog. */
+        data class Document(val uri: android.net.Uri) : Destination
+
+        /** A folder the user picked. */
+        data class Tree(val uri: android.net.Uri) : Destination
+
+        /** A private copy, to open in another app. */
+        data object Open : Destination
+    }
+
+    /** Downloads [entries], folders with all they hold except what links lead to. */
+    /** Queues [entries], folders with everything in them. False if nothing was queued. */
+    suspend fun download(browser: FileBrowser, entries: List<RemoteEntry>, destination: Destination): Boolean {
+        val files = entries.filter { it.kind == EntryKind.FILE }.map { emptyList<String>() to it }.toMutableList()
+        val folders = entries.filter { it.kind == EntryKind.FOLDER && !it.isLink }
+        if (folders.isNotEmpty()) {
+            // Listing a large folder takes a while: the browser shows how far it got.
+            val listing = FileBrowser.Listing(folders.singleOrNull()?.name, folders.size)
+            browser.listing = listing
+            try {
+                for (folder in folders) files += browser.using { remote -> collect(remote, folder, listing) } ?: return false
+            } finally {
+                if (browser.listing === listing) browser.listing = null
+            }
+            if (listing.cancelled.get()) return false
+            leftOut(listing)?.let { browser.problem = it }
+        }
+        if (files.isEmpty()) return false
+        when (destination) {
+            is Destination.Document -> hold(destination.uri, write = true)
+            is Destination.Tree -> hold(destination.uri, write = true)
+            else -> {}
+        }
+        askForNotifications()
+        for ((folders, entry) in files) {
+            val id = transfers.newId()
+            val name = LocalFiles.safeName(entry.name)
+            val local = when (destination) {
+                Destination.Downloads -> localFiles.downloads(folders, name)
+                is Destination.Document -> localFiles.document(destination.uri)
+                is Destination.Tree -> localFiles.inTree(destination.uri, folders, name)
+                Destination.Open -> localFiles.forOpening(id, name)
+            }
+            transfers.add(
+                TransferItem(
+                    id, browser, Direction.DOWNLOAD, entry.name, entry.path, entry.size.toLong(), local,
+                    opens = destination == Destination.Open, files = { browser.files },
+                ),
+            )
+        }
+        return true
+    }
+
+    /**
+     * Every file in [folder], with the folders on the way, starting with its own name. Stops early
+     * when [listing] is cancelled.
+     */
+    private fun leftOut(listing: FileBrowser.Listing): String? {
+        val said = listOfNotNull(
+            when (listing.skipped) {
+                0 -> null
+                1 -> "a folder that could not be read"
+                else -> "${listing.skipped} folders that could not be read"
+            },
+            when (listing.unusable) {
+                0 -> null
+                1 -> "a name that Shellock cannot use"
+                else -> "${listing.unusable} names that Shellock cannot use"
+            },
+        )
+        return if (said.isEmpty()) null else "Left out " + said.joinToString(" and ")
+    }
+
+    private fun collect(remote: RemoteFiles, folder: RemoteEntry, listing: FileBrowser.Listing): List<Pair<List<String>, RemoteEntry>> {
+        val found = mutableListOf<Pair<List<String>, RemoteEntry>>()
+        val pending = ArrayDeque(listOf(folder.path to listOf(LocalFiles.safeName(folder.name))))
+        while (pending.isNotEmpty() && !listing.cancelled.get()) {
+            val (path, folders) = pending.removeFirst()
+            val entries = try {
+                remote.list(path)
+            } catch (e: FilesException) {
+                // One that cannot be read is left out; a lost connection ends it all.
+                if (e !is FilesException.NotFound && e !is FilesException.PermissionDenied) throw e
+                listing.skipped++
+                continue
+            }
+            for (entry in entries) {
+                when {
+                    // Its path only shows the name, and leads nowhere.
+                    !entry.exactName -> listing.unusable++
+                    entry.kind == EntryKind.FILE -> {
+                        found += folders to entry
+                        listing.files++
+                    }
+                    entry.kind == EntryKind.FOLDER && !entry.isLink -> pending += entry.path to folders + LocalFiles.safeName(entry.name)
+                }
+            }
+        }
+        return found
+    }
+
+    /** What to do with a name that is already taken where an upload goes. */
+    enum class Conflict { REPLACE, KEEP_BOTH, SKIP }
+
+    /** The names in the browser's folder that [sources] would replace. */
+    fun conflicts(browser: FileBrowser, names: Collection<String>) = taken(browser).intersect(names.toSet())
+
+    /** Names in the browser's folder, also those that uploads into it that have not finished will take. */
+    private fun taken(browser: FileBrowser): Set<String> {
+        val folder = browser.folder ?: return emptySet()
+        val prefix = remotePath(folder, "")
+        val uploading = transfers.items
+            .filter { it.isActive && it.direction == Direction.UPLOAD && it.remotePath.startsWith(prefix) }
+            .map { it.remotePath.removePrefix(prefix).substringBefore('/') }
+        return browser.entries.map { it.name }.toSet() + uploading
+    }
+
+    /** Uploads [sources] into the browser's folder. Shared files must be [LocalFiles.opened] already. */
+    suspend fun upload(browser: FileBrowser, sources: List<UploadSource>, conflict: Conflict) {
+        val folder = browser.folder ?: return
+        val there = taken(browser)
+        // Each file picked on its own, and the folder picked, goes in under one name: a new one if
+        // kept beside what is there, and always if another of these has the same name already.
+        val unitOf = { source: UploadSource -> source.folders.firstOrNull() ?: source }
+        val used = mutableSetOf<String>()
+        val renamed = mutableMapOf<Any, String?>()
+        for ((unit, members) in sources.groupBy(unitOf)) {
+            val top = unit as? String ?: members.first().name
+            val name = when {
+                top in used -> freeName(top, there + used)
+                top !in there || conflict == Conflict.REPLACE -> top
+                conflict == Conflict.SKIP -> null
+                else -> freeName(top, there + used)
+            }
+            name?.let { used += it }
+            renamed[unit] = name
+        }
+        val created = mutableSetOf<String>()
+        askForNotifications()
+        for (source in sources) {
+            val top = renamed[unitOf(source)] ?: continue
+            // The file's name, under the folders that lead to it.
+            val parts = if (source.folders.isEmpty()) listOf(top) else listOf(top) + source.folders.drop(1) + source.name
+            val path = parts.fold(folder, ::remotePath)
+            var parent = folder
+            for (name in parts.dropLast(1)) {
+                val inside = remotePath(parent, name)
+                parent = inside
+                if (created.add(inside)) {
+                    browser.using { remote ->
+                        try {
+                            remote.createDir(inside)
+                        } catch (_: FilesException.Exists) {
+                        }
+                    } ?: return
+                }
+            }
+            transfers.add(
+                TransferItem(
+                    transfers.newId(), browser, Direction.UPLOAD, source.name, path, source.size, source.file,
+                    modified = source.modified, files = { browser.files },
+                ),
+            )
+        }
+        browser.refresh()
+    }
+
+    /** The files in a picked folder, to upload with [upload]. */
+    suspend fun folderToUpload(tree: android.net.Uri) = withContext(Dispatchers.IO) {
+        hold(tree, write = false)
+        localFiles.walk(tree).second
+    }
+
+    /** Picked or shared files; shared ones are opened at once. */
+    suspend fun filesToUpload(uris: List<android.net.Uri>, openNow: Boolean) = withContext(Dispatchers.IO) {
+        if (!openNow) uris.forEach { hold(it, write = false) }
+        uris.map { localFiles.source(it) }.map { if (openNow) localFiles.opened(it) else it }
+    }
+
+    /** Picked files and folders that transfers may open later, until the queue is idle. */
+    private val held = java.util.Collections.synchronizedSet(mutableSetOf<android.net.Uri>())
+
+    private fun hold(uri: android.net.Uri, write: Boolean) {
+        localFiles.hold(uri, write)
+        held += uri
+    }
+
+    private fun releaseHeld() {
+        if (transfers.active.isNotEmpty()) return
+        val released = synchronized(held) { held.toList().also { held.clear() } }
+        if (released.isNotEmpty()) scope.launch(Dispatchers.IO) { released.forEach(localFiles::release) }
+    }
+
+    private suspend fun askForNotifications() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) gateway.requestPermission(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     // Installing a public key
@@ -451,7 +811,7 @@ class SessionManager(
 
             is SessionEvent.Closed -> {
                 ending.remove(session.id)?.complete(event.reason)
-                SessionService.update(context, this)
+                updateService()
             }
 
             else -> {}
@@ -548,7 +908,7 @@ class SessionManager(
             lifecycle.withLock { deleteSnapshot(session.id) }
             if (ended != null) endMosh(session, ended)
             session.dispose()
-            SessionService.update(context, this@SessionManager)
+            updateService()
         }
     }
 
@@ -640,6 +1000,7 @@ class SessionManager(
 
     fun onForeground() {
         inForeground = true
+        SessionService.appInForeground()
         scope.launch {
             lifecycle.withLock {
                 if (inForeground) sessions.value.filter { it.isMosh && !it.detached }.forEach { resume(it) }

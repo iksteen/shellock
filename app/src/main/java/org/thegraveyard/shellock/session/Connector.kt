@@ -29,6 +29,8 @@ open class Connector {
     open fun testRoute(config: SshConfig, credentials: Credentials, hops: List<Hop>, logIn: Boolean) =
         Session.testRoute(config, credentials, hops, logIn)
 
+    open fun files(config: SshConfig, credentials: Credentials, hops: List<Hop>) = Session.connectFiles(config, credentials, hops)
+
     open fun installKey(config: SshConfig, credentials: Credentials, hops: List<Hop>, publicKey: String) =
         Session.installKey(config, credentials, hops, publicKey)
 }

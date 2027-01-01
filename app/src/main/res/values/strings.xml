@@ -6,4 +6,10 @@
         <item quantity="one">%d open session</item>
         <item quantity="other">%d open sessions</item>
     </plurals>
+    <string name="browsing_files">Browsing files</string>
+    <string name="cancel_transfers">Cancel transfers</string>
+    <plurals name="transferring_files">
+        <item quantity="one">Transferring %d file</item>
+        <item quantity="other">Transferring %d files</item>
+    </plurals>
 </resources>

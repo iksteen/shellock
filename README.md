@@ -35,6 +35,16 @@ working in a real Unix shell from a touch keyboard, without being careless with 
   global default and a setting per connection.
 - **Snippets** that run when a connection opens, or on demand.
 
+### Files
+- **Browse a server's files over SFTP**, for SSH and mosh connections: from an open session's menu,
+  which reuses an SSH session's connection, or from the folder button on a saved connection.
+- **Download** to Downloads/Shellock, save elsewhere with "Save as…", or open a file in another app.
+  **Upload** files or whole folders, also from another app's Share menu. Folders download and upload
+  with everything in them.
+- New folder, rename and delete. An upload replaces a file only once it is complete, and asks first
+  when a name is taken.
+- Transfers keep going in the background, with progress and Cancel in the notification.
+
 ### Identities and keys
 - Central identities (username, password, key) that connections can share. Every field can be
   overridden per connection, and a connection works without an identity too.
@@ -121,7 +131,7 @@ working in a real Unix shell from a touch keyboard, without being careless with 
 
 ## To do
 
-Not there yet, but on the list: SFTP, port forwarding, agent forwarding, cloud sync, and FIDO2 keys.
+Not there yet, but on the list: port forwarding, agent forwarding, cloud sync, and FIDO2 keys.
 
 ## Building
 

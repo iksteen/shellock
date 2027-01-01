@@ -49,6 +49,9 @@ class AppContainer(context: Context) {
     /** The connection of a shortcut that was tapped, until it is shown. */
     val requestedConnection = MutableStateFlow<Long?>(null)
 
+    /** The file browser of a transfer notification that was tapped, until it is shown. */
+    val requestedBrowser = MutableStateFlow<String?>(null)
+
     init {
         scope.launch { database.connections().all().collect(shortcuts::update) }
     }

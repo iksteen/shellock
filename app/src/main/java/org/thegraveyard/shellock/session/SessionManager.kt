@@ -476,7 +476,8 @@ class SessionManager(
     }
 
     private fun endIfIdle(browser: FileBrowser) {
-        if (browser.onScreen || transfers.items.any { it.owner === browser && it.isActive }) return
+        if (browser.onScreen || browser.queueing > 0 || transfers.items.any { it.owner === browser && it.isActive }) return
+        if (browser !in _browsers.value) return
         _browsers.update { it - browser }
         attempts.remove(browser.id)?.cancel()
         transfers.forget(browser)
@@ -602,6 +603,38 @@ class SessionManager(
 
     /** What to do with a name that is already taken where an upload goes. */
     enum class Conflict { REPLACE, KEEP_BOTH, SKIP }
+
+    /**
+     * Runs [work] that queues transfers for [browser] here rather than on its screen, so that
+     * leaving the screen does not stop it halfway; the browser stays until it is done. What goes
+     * wrong shows in the browser.
+     */
+    fun queue(browser: FileBrowser, work: suspend () -> Unit) {
+        browser.queueing++
+        scope.launch {
+            try {
+                work()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                browser.problem = e.message ?: "Something went wrong"
+            } finally {
+                browser.queueing--
+                endIfIdle(browser)
+            }
+        }
+    }
+
+    /** Uploads [sources], or leaves them for the browser to ask about names that are taken. */
+    suspend fun offer(browser: FileBrowser, sources: List<UploadSource>) {
+        if (sources.isEmpty()) return
+        val taken = conflicts(browser, sources.map { it.folders.firstOrNull() ?: it.name }.distinct())
+        if (taken.isEmpty()) {
+            upload(browser, sources, Conflict.REPLACE)
+        } else {
+            browser.pendingUpload = FileBrowser.PendingUpload(sources, taken)
+        }
+    }
 
     /** The names in the browser's folder that [sources] would replace. */
     fun conflicts(browser: FileBrowser, names: Collection<String>) = taken(browser).intersect(names.toSet())

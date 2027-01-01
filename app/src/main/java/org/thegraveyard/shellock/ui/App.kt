@@ -55,6 +55,8 @@ import org.thegraveyard.shellock.keybar.KeyBarEditorScreen
 
 @Serializable data class ShowLicense(val index: Int)
 
+@Serializable data class FilesRoute(val id: String)
+
 private enum class Tab(val label: String, val icon: Int) {
     CONNECTIONS("Connections", R.drawable.ic_connections),
     IDENTITIES("Identities", R.drawable.ic_key),
@@ -101,6 +103,19 @@ private fun RequestedConnection(container: AppContainer, navigation: NavHostCont
 }
 
 @Composable
+private fun RequestedBrowser(container: AppContainer, navigation: NavHostController) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            container.requestedBrowser.filterNotNull().collect { id ->
+                container.requestedBrowser.compareAndSet(id, null)
+                if (container.sessions.findBrowser(id) != null) navigation.navigate(FilesRoute(id)) { launchSingleTop = true }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SessionMessages(container: AppContainer, messages: SnackbarHostState) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle) {
@@ -126,9 +141,11 @@ fun App(container: AppContainer) {
             composable<KnownHosts> { KnownHostsScreen(navigation::popBackStack) }
             composable<EditKeyBar> { KeyBarEditorScreen(navigation::popBackStack) }
             composable<ShowLicenses> { LicensesScreen(navigation::popBackStack) { navigation.navigate(ShowLicense(it)) } }
+            composable<FilesRoute> { FileBrowserScreen(it.toRoute<FilesRoute>().id, navigation, it.lifecycle) }
             composable<ShowLicense> { LicenseScreen(it.toRoute<ShowLicense>().index, navigation::popBackStack) }
         }
         RequestedConnection(container, navigation, messages)
+        RequestedBrowser(container, navigation)
         SessionMessages(container, messages)
     }
 }

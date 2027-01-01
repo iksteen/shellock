@@ -1,6 +1,7 @@
 package org.thegraveyard.shellock.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -12,7 +13,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -36,6 +39,12 @@ fun ConnectionsScreen(navigation: NavHostController) {
     val container = LocalContainer.current
     val connections by remember { container.database.connections().all() }.collectAsStateWithLifecycle(null)
     val sessions by container.sessions.sessions.collectAsStateWithLifecycle()
+    var closing by remember { mutableStateOf<TerminalSession?>(null) }
+    closing?.let { session ->
+        ConfirmDialog("Close ${session.title}?", "Its file transfers stop as well.", "Close", onDismiss = { closing = null }) {
+            container.sessions.close(session)
+        }
+    }
     Screen(
         "Shellock",
         floatingAction = {
@@ -51,7 +60,7 @@ fun ConnectionsScreen(navigation: NavHostController) {
                 item { SectionTitle("Open sessions", Modifier.padding(horizontal = 16.dp)) }
                 items(sessions, { it.id }) { session ->
                     SessionItem(session, onClick = { navigation.showSession(session.id) }) {
-                        container.sessions.close(session)
+                        if (container.sessions.transfersOn(session) > 0) closing = session else container.sessions.close(session)
                     }
                 }
                 item { SectionTitle("Saved connections", Modifier.padding(horizontal = 16.dp)) }
@@ -61,8 +70,15 @@ fun ConnectionsScreen(navigation: NavHostController) {
                     connection,
                     Modifier.clickable(onClickLabel = "Connect") { navigation.showSession(container.sessions.open(connection).id) },
                 ) {
-                    IconButton({ navigation.navigate(EditConnection(connection.id)) }) {
-                        AppIcon(R.drawable.ic_edit, "Edit ${connection.title}")
+                    Row {
+                        if (connection.protocol != Protocol.TELNET) {
+                            IconButton({ navigation.navigate(FilesRoute(container.sessions.browse(connection).id)) }) {
+                                AppIcon(R.drawable.ic_folder, "Browse files of ${connection.title}")
+                            }
+                        }
+                        IconButton({ navigation.navigate(EditConnection(connection.id)) }) {
+                            AppIcon(R.drawable.ic_edit, "Edit ${connection.title}")
+                        }
                     }
                 }
             }

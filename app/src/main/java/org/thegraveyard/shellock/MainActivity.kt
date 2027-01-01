@@ -1,11 +1,13 @@
 package org.thegraveyard.shellock
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
+import org.thegraveyard.shellock.session.SessionService
 import org.thegraveyard.shellock.ui.App
 import org.thegraveyard.shellock.ui.ShellockTheme
 
@@ -17,7 +19,18 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         container.gateway.attach(this)
+        takeRequest(intent)
         setContent { ShellockTheme { App(container) } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        takeRequest(intent)
+    }
+
+    /** What a notification asks to show. */
+    private fun takeRequest(intent: Intent?) {
+        intent?.getStringExtra(SessionService.EXTRA_BROWSER)?.let { container.requestedBrowser.value = it }
     }
 
     // Back is only passed on, to the same callbacks that a gesture reaches elsewhere.

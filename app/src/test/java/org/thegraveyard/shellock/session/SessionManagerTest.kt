@@ -1013,4 +1013,34 @@ class SessionManagerTest {
         manager.onForeground()
         assertTrue(SessionService.dataSyncAllowed())
     }
+
+    @Test
+    fun `leaving the files does not stop queuing halfway`() {
+        val manager = manager()
+        val session = manager.start(connection(Protocol.SSH)).connected()
+        val core = latest
+        val browser = manager.browse(session)
+        settle("listed") { browser.folder == "/home/me" }
+        val slow = core.remote.hold("/home/me/photos/2024")
+        manager.queue(browser) { manager.download(browser, listOf(folder("/home/me/photos")), SessionManager.Destination.Open) }
+        settle("listing") { browser.listing != null }
+        manager.leaveBrowser(browser)
+        assertTrue("stays while queuing", browser in manager.browsers.value)
+        slow.countDown()
+        // Once its transfers are done as well, the browser ends.
+        settle("ended") { manager.browsers.value.isEmpty() }
+        assertEquals(setOf("/home/me/photos/a.jpg", "/home/me/photos/2024/b.jpg"), core.remote.transferred.toSet())
+    }
+
+    @Test
+    fun `names that are taken are asked about in the browser`() {
+        val manager = manager()
+        val session = manager.start(connection(Protocol.SSH)).connected()
+        val browser = manager.browse(session)
+        settle("listed") { browser.folder == "/home/me" }
+        manager.queue(browser) { manager.offer(browser, listOf(UploadSource("notes.txt", 10, null, FakeLocalFile()))) }
+        settle("asked") { browser.pendingUpload != null }
+        assertEquals(setOf("notes.txt"), browser.pendingUpload!!.taken)
+        assertTrue(manager.transfers.items.isEmpty())
+    }
 }

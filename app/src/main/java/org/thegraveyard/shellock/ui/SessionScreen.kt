@@ -272,6 +272,10 @@ private fun SessionView(session: TerminalSession, navigation: NavHostController)
                 keyboardWanted = false
                 navigation.navigate(EditConnection(session.connection.id))
             },
+            onFiles = {
+                keyboardWanted = false
+                navigation.navigate(FilesRoute(container.sessions.browse(session).id))
+            },
         ) { sheet = false }
     }
     link?.let { check ->
@@ -435,9 +439,11 @@ private fun SessionSheet(
     onSwitch: (TerminalSession) -> Unit,
     onLeave: () -> Unit,
     onEdit: () -> Unit,
+    onFiles: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val container = LocalContainer.current
+    var closing by remember { mutableStateOf<TerminalSession?>(null) }
     val sessions by container.sessions.sessions.collectAsStateWithLifecycle()
     val snippets by remember { container.database.snippets().all() }.collectAsStateWithLifecycle(emptyList())
     val mouse by session.emulator.mouseMode.collectAsStateWithLifecycle()
@@ -446,6 +452,17 @@ private fun SessionSheet(
     @Composable
     fun action(text: String, hint: String? = null, onClick: () -> Unit) = Box(Modifier.padding(horizontal = 16.dp)) { LinkRow(text, hint, onClick) }
 
+    closing?.let { other ->
+        ConfirmDialog(
+            "Close ${other.title}?",
+            "Its file transfers stop as well.",
+            "Close",
+            onDismiss = { closing = null },
+        ) {
+            container.sessions.close(other)
+            if (other === session) onDismiss()
+        }
+    }
     ModalBottomSheet(onDismiss) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             if (choosingSnippet) {
@@ -469,8 +486,12 @@ private fun SessionSheet(
                             if (!selected) onSwitch(it)
                         },
                         onClose = {
-                            container.sessions.close(it)
-                            if (selected) onDismiss()
+                            if (container.sessions.transfersOn(it) > 0) {
+                                closing = it
+                            } else {
+                                container.sessions.close(it)
+                                if (selected) onDismiss()
+                            }
                         },
                     )
                 }
@@ -498,6 +519,12 @@ private fun SessionSheet(
                 action("Reconnect") {
                     container.sessions.reconnect(session)
                     onDismiss()
+                }
+            }
+            if (session.connection.protocol != Protocol.TELNET) {
+                action("Files", "Browse, download and upload") {
+                    onDismiss()
+                    onFiles()
                 }
             }
             action("Edit this connection", "Changes apply the next time it connects") {

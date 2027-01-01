@@ -111,6 +111,14 @@ class FileBrowser(
 
     var listing by mutableStateOf<Listing?>(null)
 
+    /** What to upload once the user has said what to do with names that are taken. */
+    class PendingUpload(val sources: List<UploadSource>, val taken: Set<String>)
+
+    var pendingUpload by mutableStateOf<PendingUpload?>(null)
+
+    /** How much work is queuing transfers for it, which it stays for. Main thread only. */
+    internal var queueing = 0
+
     var showHidden by mutableStateOf(false)
 
     /** Whether its screen shows it. Without that and without transfers it ends. */
